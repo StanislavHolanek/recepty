@@ -15,6 +15,9 @@
   --sage: #8a6420;           /* doplňková zlatohnědá (štítky) */
   --sage-soft: #f6ead3;
   --ok: #800020;
+  --good: #3b6d11; --good-soft: #e7f2df;   /* zásoby: v pořádku */
+  --warn: #8a5a00; --warn-soft: #fbefd5;   /* spotřebovat brzy */
+  --bad: #a32d2d; --bad-soft: #fbe4e4;     /* po době */
   --danger: #b0303f;
   --petal: #d98a9c;
   --flower-center: #d4a24c;
@@ -40,6 +43,9 @@
     --sage: #e6c27a;
     --sage-soft: #3d2a14;
     --ok: #f0b7c3;
+    --good: #a7d18a; --good-soft: #22331a;
+    --warn: #f0c674; --warn-soft: #3d2f12;
+    --bad: #f39a9a; --bad-soft: #3f1a1a;
     --danger: #f08a99;
     --petal: #d98a9c;
     --shadow: none;
@@ -431,3 +437,151 @@ pre.sample { background: var(--surface-2); border-radius: 10px; padding: 10px; f
 .dept-order { list-style: none; padding: 0; margin: 0; }
 .dept-order li { display: flex; align-items: center; gap: 8px; padding: 8px 0; border-bottom: 1px solid var(--line); }
 .dept-order li span { flex: 1; }
+
+/* Tlačítko Více v horní liště, oznámení s tlačítkem (Vrátit) */
+.topbar .more-btn { color: var(--on-brand); margin: -6px -6px -6px 0; }
+.topbar .more-btn svg { width: 22px; height: 22px; }
+.toast.has-action { pointer-events: auto; }
+.toast.show:not(.has-action) { pointer-events: none; }
+.toast button { background: none; border: 0; color: var(--gold); font-weight: 800; cursor: pointer; padding: 2px 4px; margin-left: 6px; }
+
+/* Úvod: Dnes */
+.home-sec { margin-top: 20px; }
+.sec-title { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: 0 2px 8px; }
+.sec-title h3 { margin: 0; font-size: 1.05rem; display: flex; align-items: center; gap: 8px; }
+.sec-title .link-btn { text-decoration: none; }
+.hrow { display: flex; gap: 10px; overflow-x: auto; margin: 0 -16px; padding: 2px 16px 8px; scrollbar-width: none; scroll-snap-type: x proximity; }
+.hrow::-webkit-scrollbar { display: none; }
+.mini {
+  flex: 0 0 132px; scroll-snap-align: start; display: flex; flex-direction: column; gap: 4px;
+  background: var(--surface); border: 1px solid var(--line); border-radius: 14px; padding: 6px; box-shadow: var(--shadow);
+  text-decoration: none; color: inherit;
+}
+.mini .thumb { width: 100%; height: 86px; }
+.mini b { font-size: .88rem; line-height: 1.25; font-weight: 700; padding: 0 2px; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.mini small { color: var(--muted); font-size: .75rem; padding: 0 2px 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.today-card {
+  display: flex; gap: 12px; align-items: center; margin-bottom: 8px; padding: 10px;
+  background: var(--surface); border: 2px solid var(--gold); border-radius: var(--radius); box-shadow: var(--shadow);
+}
+.today-card .thumb { width: 84px; height: 84px; }
+.today-card .info { flex: 1; min-width: 0; }
+.today-card small { color: var(--muted); font-size: .75rem; font-weight: 700; text-transform: uppercase; letter-spacing: .03em; }
+.today-card b { display: block; font-size: 1.1rem; line-height: 1.25; margin: 2px 0 8px; }
+.row-btns { display: flex; gap: 8px; flex-wrap: wrap; }
+.row-btns .btn { text-decoration: none; }
+.use-list { display: grid; gap: 8px; }
+.use-row {
+  display: flex; align-items: center; gap: 10px; width: 100%; text-align: left; cursor: pointer; padding: 10px 12px;
+  background: var(--surface); border: 1px solid var(--line); border-radius: 14px; box-shadow: var(--shadow);
+}
+.use-ico { font-size: 1.4rem; }
+.use-txt { flex: 1; min-width: 0; }
+.use-txt b { display: block; font-weight: 700; }
+.use-txt small { color: var(--muted); font-size: .8rem; }
+.use-cnt { color: var(--accent); font-weight: 700; font-size: .82rem; white-space: nowrap; }
+.invite {
+  display: flex; align-items: center; gap: 12px; margin-top: 14px; padding: 12px 14px;
+  background: var(--sage-soft); border: 1px dashed var(--gold); border-radius: var(--radius); color: var(--text); text-decoration: none;
+}
+.invite .doma-ico { font-size: 1.7rem; }
+.invite b { display: block; }
+.invite small { color: var(--muted); font-size: .82rem; }
+.invite > span:nth-child(2) { flex: 1; }
+.invite svg { color: var(--accent); flex: none; }
+.family-card {
+  display: flex; gap: 12px; align-items: center; padding: 12px;
+  background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); box-shadow: var(--shadow);
+  text-decoration: none; color: inherit;
+}
+.family-card .thumb { width: 72px; height: 72px; }
+.family-card .script { display: block; font-size: 1.5rem; line-height: 1.15; }
+.family-card small { display: block; color: var(--sage); font-weight: 700; font-size: .82rem; margin-top: 2px; }
+.family-card em { display: block; color: var(--muted); font-size: .85rem; margin-top: 4px; }
+.cat-tiles { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+.cat-tile {
+  display: flex; flex-direction: column; align-items: center; gap: 2px; padding: 10px 6px; cursor: pointer;
+  background: var(--surface); border: 1px solid var(--line); border-radius: 14px; box-shadow: var(--shadow); font-weight: 700; font-size: .85rem;
+}
+.cat-tile span { font-size: 1.5rem; line-height: 1.2; }
+.cat-tile small { color: var(--muted); font-weight: 600; font-size: .75rem; }
+.cat-tile.all { background: var(--accent-soft); border-color: var(--accent); }
+.pending-link { display: block; margin: 0 2px 4px; padding: 8px 12px; background: var(--sage-soft); border-radius: 12px; color: var(--sage); font-weight: 700; text-decoration: none; font-size: .9rem; }
+#homeRes { margin-top: 4px; }
+
+/* Zásoby */
+.search.slim { margin-top: 10px; padding: 8px 12px; box-shadow: none; }
+.chips.places .chip b { margin-left: 2px; color: inherit; opacity: .75; }
+.age { flex: none; white-space: nowrap; font-size: .72rem; font-weight: 700; padding: 2px 8px; border-radius: 99px; background: var(--good-soft); color: var(--good); }
+.age.soon { background: var(--warn-soft); color: var(--warn); }
+.age.old { background: var(--bad-soft); color: var(--bad); }
+.pantry-list .btn.small { flex: none; padding: 6px 10px; }
+.pantry-list.low .nm { color: var(--muted); }
+.legend { margin-top: 14px; line-height: 2; }
+.legend .age { margin-right: 2px; }
+.chip.soft { background: var(--sage-soft); border-color: transparent; color: var(--sage); cursor: default; }
+.to-pantry { list-style: none; padding: 0; margin: 8px 0 0; }
+.to-pantry li { display: flex; align-items: center; gap: 8px; padding: 6px 0; border-bottom: 1px solid var(--line); }
+.to-pantry .check { flex: 1; margin: 0; color: var(--text); }
+.to-pantry select { width: auto; flex: none; padding: 6px 8px; }
+.sheet input[type=date].field { appearance: auto; }
+
+/* Zásoby u jídel v plánu: co je doma, co vyndat z mrazáku */
+.from-pantry { width: 100%; margin-top: 6px; padding: 5px 9px; border-radius: 10px; background: var(--sage-soft); color: var(--sage); font-size: .8rem; font-weight: 600; line-height: 1.4; }
+.from-pantry span { display: block; font-weight: 400; }
+.plan-item .from-pantry { margin-top: 2px; }
+.thaw-card {
+  display: flex; align-items: center; gap: 12px; margin-top: 10px; padding: 12px 14px;
+  background: var(--surface); border: 2px dashed var(--petal); border-radius: var(--radius); color: var(--text); text-decoration: none;
+}
+.thaw-card .doma-ico { font-size: 1.6rem; }
+.thaw-card b { display: block; }
+.thaw-card small { color: var(--muted); font-size: .85rem; }
+.pick small.have { color: var(--sage); font-weight: 600; }
+.today-card { flex-wrap: wrap; }
+.today-card .from-pantry { margin-top: 0; }
+.plan-item .from-pantry { width: calc(100% + 56px); margin-right: -56px; }
+
+/* Místa a šuplíky */
+.chips.places .chip.manage { background: none; border-style: dashed; color: var(--accent); }
+.places-order .place-name { flex: 1; min-width: 0; text-align: left; background: none; border: 0; padding: 2px 0; cursor: pointer; color: var(--text); }
+.places-order .place-name b { display: block; font-weight: 700; }
+.places-order .place-name small { color: var(--muted); font-size: .8rem; }
+.emoji-pick .chip { font-size: 1.15rem; padding: 4px 10px; }
+.spot-list { list-style: none; padding: 0; margin: 0 0 8px; display: grid; gap: 6px; }
+.spot-list li { display: flex; gap: 6px; align-items: center; }
+.spot-list input { flex: 1; min-width: 0; }
+
+/* Nakoupeno: košík čeká na uložení do zásob */
+.cart-banner {
+  display: flex; align-items: center; gap: 12px; width: 100%; margin: 0 0 10px; padding: 12px 14px; text-align: left; cursor: pointer;
+  background: var(--sage-soft); border: 2px solid var(--gold); border-radius: var(--radius); color: var(--text);
+}
+.cart-banner .doma-ico { font-size: 1.6rem; }
+.cart-banner b { display: block; }
+.cart-banner small { color: var(--muted); font-size: .85rem; }
+.cart-banner > span:nth-child(2) { flex: 1; }
+.cart-banner svg { color: var(--accent); flex: none; }
+.tabbar .count.cart { background: var(--on-brand); color: var(--brand); }
+
+/* Často kupujete, Nakoupeno s názvy, kontrola místa, spotřeba po vaření */
+.quick-buy { margin-top: 6px; align-items: center; }
+.quick-buy .quick-label { color: var(--muted); font-size: .82rem; font-weight: 600; margin-right: 2px; }
+.quick-buy .chip { padding: 4px 12px; font-size: .85rem; }
+.to-pantry.cart li { gap: 8px; }
+.to-pantry.cart input[type=checkbox] { width: 20px; height: 20px; flex: none; accent-color: var(--accent); }
+.cart-name { flex: 1; min-width: 0; }
+.cart-name input { width: 100%; border: 1px solid transparent; border-bottom-color: var(--line); background: none; padding: 4px 2px; font-weight: 700; outline: none; }
+.cart-name input:focus { border-bottom-color: var(--accent); }
+.cart-name input:disabled { color: var(--muted); font-weight: 400; }
+.cart-name small { display: block; color: var(--muted); font-size: .78rem; padding: 0 2px; }
+.to-pantry.used li { flex-wrap: wrap; }
+.check-line { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin: 12px 2px 0; font-size: .85rem; color: var(--muted); }
+.check-line.due { background: var(--warn-soft); color: var(--warn); padding: 6px 10px; border-radius: 10px; }
+.check-sheet .cook-progress { margin: 10px 0 6px; }
+.check-item { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 8px 0 16px; font-size: 1.3rem; }
+.check-item b { font-weight: 800; }
+.check-item span:not(.age) { color: var(--muted); }
+.check-btns { display: grid; grid-template-columns: 2fr 1fr 1fr; gap: 8px; }
+.check-btns .btn { justify-content: center; padding: 14px 8px; }
+.to-pantry.used .rest { flex: 1 1 100%; margin: 2px 0 2px 28px; padding: 6px 10px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); }

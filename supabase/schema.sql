@@ -115,3 +115,52 @@ begin
   alter publication supabase_realtime add table public.meal_plan;
 exception when duplicate_object then null;
 end $$;
+
+-- Zásoby: co je v mrazáku, lednici, spíži a sklepě (přidáno 29. 11. 2026) ----
+create table if not exists public.pantry_items (
+  id           uuid primary key default gen_random_uuid(),
+  name         text not null,
+  place        text not null default 'mrazak',  -- 'mrazak' | 'lednice' | 'spiz' | 'sklep'
+  spot         text,                            -- šuplík nebo polička, např. „Šuplík 1“
+  qty          numeric,
+  unit         text,                            -- ks, g, porce…
+  stored_on    date not null default current_date,
+  best_before  date,                            -- spotřebovat do (aplikace navrhne podle druhu)
+  min_qty      numeric,                         -- „mít vždy doma“: pod tímto množstvím přidat do nákupu
+  recipe_id    uuid references public.recipes(id) on delete set null,
+  note         text,
+  created_at   timestamptz not null default now()
+);
+
+grant select, insert, update, delete on public.pantry_items to authenticated;
+revoke all on public.pantry_items from anon;
+alter table public.pantry_items enable row level security;
+drop policy if exists "prihlaseni_zasoby" on public.pantry_items;
+create policy "prihlaseni_zasoby" on public.pantry_items
+  for all to authenticated using (true) with check (true);
+
+do $$
+begin
+  alter publication supabase_realtime add table public.pantry_items;
+exception when duplicate_object then null;
+end $$;
+
+-- Místa zásob: vlastní názvy, ikony, pořadí a šuplíky (přidáno 29. 11. 2026) ----
+-- id výchozích míst je 'mrazak', 'lednice', 'spiz', 'sklep' (aplikace je vloží sama, když tabulka je prázdná);
+-- pantry_items.place odkazuje na id místa.
+create table if not exists public.pantry_places (
+  id          text primary key,
+  name        text not null,
+  emoji       text,
+  kind        text not null default 'spiz',   -- jak se v místě jídlo uchovává: 'mrazak' | 'lednice' | 'spiz' | 'sklep'
+  sort        integer not null default 0,
+  spots       jsonb not null default '[]',    -- šuplíky a poličky v pořadí, např. ["Šuplík 1", "Šuplík 2"]
+  created_at  timestamptz not null default now()
+);
+
+grant select, insert, update, delete on public.pantry_places to authenticated;
+revoke all on public.pantry_places from anon;
+alter table public.pantry_places enable row level security;
+drop policy if exists "prihlaseni_mista" on public.pantry_places;
+create policy "prihlaseni_mista" on public.pantry_places
+  for all to authenticated using (true) with check (true);

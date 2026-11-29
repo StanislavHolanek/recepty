@@ -1,6 +1,6 @@
 // Offline režim: aplikace se načte i bez signálu.
 // VERSION doplní při vydání nastroje/vydej.mjs (edice + otisk souborů), při vývoji zůstává 'vyvoj'
-const VERSION = 'martinka-a3bdb95d9e';
+const VERSION = 'martinka-21097d0ba6';
 const SHELL = [
   './', 'index.html', 'styles.css', 'app.js', 'config.js', 'manifest.webmanifest',
   'icons/icon.svg', 'icons/icon-192.png', 'icons/apple-touch-icon.png',

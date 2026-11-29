@@ -84,12 +84,20 @@ const QUICK_HAVES = ['vejce', 'mouka', 'mléko', 'máslo', 'smetana', 'sýr', 'b
   'těstoviny', 'kuřecí maso', 'mleté maso', 'vepřové maso', 'mrkev', 'rajčata', 'cukr', 'tvaroh', 'jablka', 'houby'];
 
 let toastTimer;
-function toast(msg) {
+// action = {label, fn}: tlačítko v oznámení, např. „Vrátit“
+function toast(msg, action) {
   const t = $('#toast');
   t.textContent = msg;
+  t.classList.toggle('has-action', !!action);
+  if (action) {
+    const b = document.createElement('button');
+    b.textContent = action.label;
+    b.onclick = () => { t.classList.remove('show'); action.fn(); };
+    t.append(' ', b);
+  }
   t.classList.add('show');
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => t.classList.remove('show'), 2600);
+  toastTimer = setTimeout(() => t.classList.remove('show'), action ? 5000 : 2600);
 }
 
 function setTitle(title, back) {
@@ -114,7 +122,8 @@ const UNITS = new Set(['g', 'dkg', 'kg', 'mg', 'ml', 'cl', 'dl', 'l', 'ks', 'kus
   'lžička', 'lžičky', 'lžiček', 'lžičku', 'lž', 'lž.', 'čl', 'čl.', 'pl', 'pl.', 'kl', 'kl.', 'hrnek', 'hrnku', 'hrnky', 'hrnků','hrníček', 'hrnečky',
   'šálek', 'šálky', 'špetka', 'špetky', 'stroužek', 'stroužky', 'stroužků', 'balení', 'bal', 'bal.', 'balíček', 'balíčky',
   'sáček', 'sáčky', 'sáčku', 'plátek', 'plátky', 'plátků', 'plechovka', 'plechovky', 'konzerva', 'svazek', 'svazky', 'hrst', 'hrsti',
-  'kostka', 'kostky', 'kelímek', 'kelímky', 'snítka', 'snítky', 'list', 'listy']);
+  'kostka', 'kostky', 'kelímek', 'kelímky', 'snítka', 'snítky', 'list', 'listy',
+  'porce', 'porci', 'porcí', 'krabička', 'krabičky', 'krabiček', 'sklenice', 'sklenic', 'sklenička', 'skleničky', 'plechovek', 'kelímků']);
 const FRAC = { '½': 0.5, '¼': 0.25, '¾': 0.75, '⅓': 1 / 3, '⅔': 2 / 3, '⅛': 0.125 };
 const NUM_RE = /^(\d+\s+\d+\/\d+|\d+\/\d+|\d+[.,]\d+|\d+\s*[½¼¾⅓⅔⅛]|\d+|[½¼¾⅓⅔⅛])(?![\d/–-])/;
 
@@ -231,12 +240,14 @@ class DeviceStore {
   db() {
     if (!this.dbPromise) {
       this.dbPromise = new Promise((resolve, reject) => {
-        const req = indexedDB.open('babicina-kucharka', 1);
+        // Verze 2: přibyly zásoby (pantry), verze 3: místa zásob (places); stávající data zůstávají
+        const req = indexedDB.open('babicina-kucharka', 3);
         req.onupgradeneeded = () => {
           const db = req.result;
-          for (const name of ['recipes', 'shopping', 'plan']) db.createObjectStore(name, { keyPath: 'id' });
-          db.createObjectStore('photos');
-          db.createObjectStore('meta');
+          for (const name of ['recipes', 'shopping', 'plan', 'pantry', 'places']) {
+            if (!db.objectStoreNames.contains(name)) db.createObjectStore(name, { keyPath: 'id' });
+          }
+          for (const name of ['photos', 'meta']) if (!db.objectStoreNames.contains(name)) db.createObjectStore(name);
         };
         req.onsuccess = () => resolve(req.result);
         req.onerror = () => reject(new Error('Úložiště v zařízení nejde otevřít (soukromé okno?)'));
@@ -341,6 +352,27 @@ class DeviceStore {
   async deletePlan(id) {
     await this._tx('plan', 'readwrite', (s) => s.delete(id));
   }
+
+  async listPantry() {
+    return (await this._all('pantry')).sort((a, b) => a.created_at.localeCompare(b.created_at));
+  }
+  async addPantry(items) {
+    await this._put('pantry', items);
+  }
+  async updatePantry(id, patch) {
+    await this._tx('pantry', 'readwrite', async (s) => {
+      const it = await this._req(s.get(id));
+      if (it) s.put({ ...it, ...patch });
+    });
+  }
+  async deletePantry(ids) {
+    await this._tx('pantry', 'readwrite', (s) => { for (const id of ids) s.delete(id); });
+  }
+  onPantryChange() {}
+
+  async listPlaces() { return this._all('places'); }
+  async savePlaces(rows) { await this._put('places', rows); }
+  async deletePlace(id) { await this._tx('places', 'readwrite', (s) => s.delete(id)); }
 }
 
 /* ================= Úložiště: Supabase (účet, data na serveru) ================= */
@@ -459,6 +491,50 @@ class SupabaseStore {
     const { error } = await this.sb.from('meal_plan').delete().eq('id', id);
     if (error) throw error;
   }
+
+  // Zásoby (tabulka pantry_items). Starší databáze ji nemá: pak srozumitelná chyba místo technické
+  _pantryErr(error) {
+    const m = /pantry_(items|places)/.exec(error?.message || '');
+    if (m) return new Error(`Zásoby v databázi zatím nejsou připravené (chybí tabulka pantry_${m[1]}, viz schema.sql).`);
+    return error;
+  }
+  async listPantry() {
+    const { data, error } = await this.sb.from('pantry_items').select('*').order('created_at');
+    if (error) throw this._pantryErr(error);
+    return data;
+  }
+  async addPantry(items) {
+    const { error } = await this.sb.from('pantry_items').insert(items);
+    if (error) throw this._pantryErr(error);
+  }
+  async updatePantry(id, patch) {
+    const { error } = await this.sb.from('pantry_items').update(patch).eq('id', id);
+    if (error) throw this._pantryErr(error);
+  }
+  async deletePantry(ids) {
+    const { error } = await this.sb.from('pantry_items').delete().in('id', ids);
+    if (error) throw this._pantryErr(error);
+  }
+  // Místa zásob (tabulka pantry_places): pořadí, ikona, šuplíky
+  async listPlaces() {
+    const { data, error } = await this.sb.from('pantry_places').select('*').order('sort');
+    if (error) throw this._pantryErr(error);
+    return data;
+  }
+  async savePlaces(rows) {
+    const { error } = await this.sb.from('pantry_places').upsert(rows);
+    if (error) throw this._pantryErr(error);
+  }
+  async deletePlace(id) {
+    const { error } = await this.sb.from('pantry_places').delete().eq('id', id);
+    if (error) throw this._pantryErr(error);
+  }
+  onPantryChange(cb) {
+    if (this.pantryChannel) return;
+    this.pantryChannel = this.sb.channel('zasoby')
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'pantry_items' }, cb)
+      .subscribe();
+  }
 }
 
 const DEMO_RECIPES = [
@@ -542,6 +618,7 @@ const store = EDICE.supabase && !EDICE.demo && window.supabase ? new SupabaseSto
 const state = {
   recipes: null,
   shopping: [],
+  pantry: null,
   query: '',
   filter: 'all',
   wakeLock: null,
@@ -563,21 +640,27 @@ function updateShopBadge() {
   const b = $('#shopCount');
   b.hidden = !n;
   b.textContent = n;
+  // Na záložce Zásoby: kolik nakoupených věcí čeká na uložení
+  const c = $('#cartCount'), m = state.shopping.filter((i) => i.checked).length;
+  if (c) { c.hidden = !m; c.textContent = m; }
 }
 
 const app = $('#app');
 
 async function route() {
   releaseWakeLock();
-  app.ontouchstart = app.ontouchend = null;
+  app.ontouchstart = app.ontouchend = app.onclick = null;
   $$('.sheet-wrap').forEach((s) => s.remove());
   window.scrollTo(0, 0);
   const [, view = '', id] = (location.hash.slice(1) || '/').split('/');
-  const tab = { '': 'list', tyden: 'tyden', new: 'new', foto: 'new', shop: 'shop', more: 'more' }[view] || '';
+  const tab = { '': 'home', recepty: 'home', doma: 'home', tyden: 'tyden', new: 'new', foto: 'new', shop: 'shop', zasoby: 'zasoby' }[view] || '';
   $$('#tabbar a').forEach((a) => a.classList.toggle('active', a.dataset.tab === tab));
+  $('#moreBtn').classList.toggle('active', view === 'more');
 
   if (store.mode === 'supabase' && !(await store.session())) return renderLogin();
   $('#tabbar').hidden = false;
+  $('#moreBtn').hidden = false;
+  await loadPlaces();
   // Štítek nahoře: testovací převod fotek, nebo edice s databází spuštěná jen v zařízení (zkušební)
   const badge = EDICE.supabase && store.mode !== 'supabase' ? 'DEMO' : AI.testMode ? 'TEST AI' : '';
   $('#modeBadge').textContent = badge;
@@ -593,7 +676,9 @@ async function route() {
     else if (view === 'doma') await renderDoma();
     else if (view === 'tyden') await renderPlan(id ? decodeURIComponent(id) : null);
     else if (view === 'more') await renderMore();
-    else await renderList();
+    else if (view === 'zasoby') await renderPantry();
+    else if (view === 'recepty') await renderList();
+    else await renderHome();
   } catch (e) {
     console.error(e);
     app.innerHTML = `<div class="empty"><b>Něco se nepovedlo</b>${esc(e.message || e)}<br><br><button class="btn" onclick="location.reload()">Zkusit znovu</button></div>`;
@@ -605,6 +690,7 @@ async function route() {
 function renderLogin() {
   setTitle(APP_NAME);
   $('#tabbar').hidden = true;
+  $('#moreBtn').hidden = true;
   $('#modeBadge').hidden = true;
   app.innerHTML = `
     <form class="login form" id="loginForm">
@@ -632,6 +718,210 @@ function renderLogin() {
   };
 }
 
+/* ================= Úvod: Dnes ================= */
+
+const MONTHS = ['leden', 'únor', 'březen', 'duben', 'květen', 'červen', 'červenec', 'srpen', 'září', 'říjen', 'listopad', 'prosinec'];
+// Co je v kterém měsíci v sezóně (začátky slov bez diakritiky)
+const SEASON = [
+  ['zeli', 'kapust', 'porek', 'pomeranc', 'mandarin', 'citron', 'cocka', 'kroup'],
+  ['zeli', 'kapust', 'porek', 'koblih', 'jitrnic', 'tlacenk', 'ovar', 'cocka', 'kroup'],
+  ['spenat', 'medvedi', 'kopriv', 'pazitk', 'porek', 'redkvick'],
+  ['spenat', 'medvedi', 'chrest', 'redkvick', 'pazitk', 'mazanec', 'mazanc', 'beranek', 'nadivk'],
+  ['chrest', 'rebarbor', 'redkvick', 'jahod', 'spenat', 'salat'],
+  ['jahod', 'tresn', 'hrach', 'hrasek', 'rebarbor', 'kedlubn', 'okurk', 'salat'],
+  ['malin', 'boruvk', 'merunk', 'cuket', 'okurk', 'fazolk', 'rybiz', 'angrest', 'kopr'],
+  ['rajc', 'paprik', 'cuket', 'svestk', 'broskv', 'kukuric', 'hrib', 'houb', 'lilek', 'okurk'],
+  ['svestk', 'hrib', 'houb', 'jablk', 'hrusk', 'dyn', 'paprik', 'rajc', 'lecho', 'kukuric'],
+  ['dyn', 'jablk', 'hrusk', 'hrib', 'houb', 'orech', 'kastan', 'zeli', 'repa', 'repy'],
+  ['dyn', 'husa', 'husi', 'kachn', 'zeli', 'jablk', 'orech', 'kastan', 'svatomart'],
+  ['cukrov', 'vanilk', 'pernik', 'pernic', 'linec', 'kapr', 'vanoc', 'orech', 'mandl', 'skoric', 'punc', 'rohlic'],
+];
+
+const recipeWords = (r) => words([r.title, ...r.ingredients.map((i) => i.name || '')].join(' '));
+const inSeason = (r, month) => { const ws = recipeWords(r); return SEASON[month].some((st) => ws.some((w) => w.startsWith(st))); };
+
+// Pořadí, které se mění každý den, ale během dne zůstává stejné
+function dayRank(day, id) {
+  let h = 2166136261;
+  for (const ch of day + id) h = Math.imul(h ^ ch.charCodeAt(0), 16777619);
+  return h >>> 0;
+}
+
+function agoText(day) {
+  const d = daysBetween(day, isoDay(new Date()));
+  if (d < 60) return `před ${Math.round(d / 7)} týd.`;
+  if (d < 730) return `před ${Math.round(d / 30.4)} měs.`;
+  return 'před víc než rokem';
+}
+
+const thumbHtml = (r, urls) => (r.photos[0] && urls[r.photos[0]]
+  ? `<img class="thumb" src="${esc(urls[r.photos[0]])}" alt="" loading="lazy">` : flowerThumb(r.title));
+
+// Karty receptů pod sebou (seznam receptů, výsledky hledání)
+async function recipeCardsHtml(list) {
+  const urls = await store.photoUrls(list.map((r) => r.photos[0]).filter(Boolean));
+  return list.map((r) => {
+    const meta = r.status === 'ceka' ? `✍️ ${PENDING}`
+      : [r.categories.join(', '), formatMinutes(r.time_minutes), r.servings ? `${r.servings} ${plural(r.servings, 'porce', 'porce', 'porcí')}` : '']
+        .filter(Boolean).join(' · ');
+    return `<a class="card" href="#/r/${encodeURIComponent(r.id)}">${thumbHtml(r, urls)}
+      <div class="info"><div class="title">${esc(r.title)} ${r.favorite ? '<span class="star">★</span>' : ''}</div>
+      <div class="meta">${esc(meta || 'Bez kategorie')}</div></div></a>`;
+  }).join('');
+}
+
+async function renderHome() {
+  setTitle(APP_NAME);
+  const recipes = await loadRecipes();
+  const now = new Date(), today = isoDay(now);
+  const [plan, pantry] = await Promise.all([
+    store.listPlan(isoDay(addDays(now, -400)), isoDay(addDays(now, 1))).catch(() => []),
+    loadShopping(),
+    loadPantry().catch(() => null),
+  ]);
+  const ready = recipes.filter((r) => r.status !== 'ceka');
+  const byId = new Map(recipes.map((r) => [r.id, r]));
+  const pending = recipes.filter((r) => r.status === 'ceka');
+
+  // Kdy se co vařilo naposledy: z jídelníčku a z režimu vaření
+  const last = {};
+  for (const p of plan) if (p.recipe_id && p.day <= today && !(last[p.recipe_id] >= p.day)) last[p.recipe_id] = p.day;
+  try {
+    for (const [id, d] of Object.entries(JSON.parse(localStorage.getItem('bk_cooked') || '{}'))) if (!(last[id] >= d)) last[id] = d;
+  } catch { /* nic */ }
+
+  const h = now.getHours();
+  const hello = h < 10 ? 'Dobré ráno' : h < 12 ? 'Dobré dopoledne' : h < 18 ? 'Dobré odpoledne' : 'Dobrý večer';
+  const dateText = now.toLocaleDateString('cs-CZ', { weekday: 'long', day: 'numeric', month: 'long' });
+
+  if (!recipes.length) {
+    app.innerHTML = `<div class="hero"><div><div class="script hello">${hello}</div><div class="sub">${esc(dateText)}</div></div>${bouquet()}</div>
+      ${empty('Kuchařka je zatím prázdná', 'Přidejte první recept, třeba vyfocený z babiččina sešitu.')}
+      <div class="row"><a class="btn primary" href="#/foto">${ICON.camera} Recept z papírku</a><a class="btn" href="#/new">Napsat recept</a></div>`;
+    return;
+  }
+
+  // Dnes v plánu (i druhý den vícedenního jídla)
+  const todays = plan.map((p) => ({ ...p, dayNo: daysBetween(p.day, today) + 1 })).filter((p) => p.dayNo >= 1 && p.dayNo <= p.days)
+    .sort((a, b) => (a.meal === 'obed' ? 0 : 1) - (b.meal === 'obed' ? 0 : 1));
+  // Na zítra: co vyndat z mrazáku už dnes, ať se to do zítřka rozmrazí
+  const tomorrowThaw = plan.filter((p) => p.day === isoDay(addDays(now, 1)) && byId.get(p.recipe_id))
+    .map((p) => ({ r: byId.get(p.recipe_id), items: pantryFor(byId.get(p.recipe_id)).filter((it) => it.place === 'mrazak') }))
+    .filter((x) => x.items.length);
+  const suggestions = todays.length ? [] : ready.filter((r) => !last[r.id] || daysBetween(last[r.id], today) > 14)
+    .sort((a, b) => (b.favorite - a.favorite) || dayRank(today, a.id) - dayRank(today, b.id)).slice(0, 4);
+
+  const season = ready.filter((r) => inSeason(r, now.getMonth())).sort((a, b) => dayRank(today, a.id) - dayRank(today, b.id)).slice(0, 10);
+  const longAgo = [
+    ...ready.filter((r) => last[r.id] && daysBetween(last[r.id], today) >= 30).sort((a, b) => last[a.id].localeCompare(last[b.id])),
+    ...ready.filter((r) => r.favorite && !last[r.id]),
+  ].slice(0, 10);
+  const famPool = ready.filter((r) => r.source).length ? ready.filter((r) => r.source) : ready.filter((r) => r.notes);
+  const family = famPool.sort((a, b) => dayRank(today, a.id) - dayRank(today, b.id))[0];
+
+  // Zásoby: co spotřebovat nejdřív a v kolika receptech to je
+  const present = (pantry || []).filter(isPresent);
+  const useFirst = present.filter((it) => pantryStatus(it) !== 'ok')
+    .sort((a, b) => a.best_before.localeCompare(b.best_before)).slice(0, 4)
+    .map((it) => ({ it, found: ready.filter((r) => domaScore(r, [words(it.name)], false).matched > 0) }));
+
+  const shown = [...todays.map((p) => byId.get(p.recipe_id)).filter(Boolean), ...suggestions, ...season, ...longAgo, family].filter(Boolean);
+  const urls = await store.photoUrls([...new Set(shown.map((r) => r.photos[0]).filter(Boolean))]);
+  const mini = (r, meta = '') => `<a class="mini" href="#/r/${encodeURIComponent(r.id)}">${thumbHtml(r, urls)}
+    <b>${esc(r.title)}</b>${meta ? `<small>${esc(meta)}</small>` : ''}</a>`;
+  const sec = (title, inner, more = '') => `<section class="home-sec"><div class="sec-title">${h3(title)}</h3>${more}</div>${inner}</section>`;
+
+  const todayHtml = todays.length
+    ? sec('Dnes v plánu', todays.map((p) => {
+      const r = byId.get(p.recipe_id);
+      const label = (MEALS.find(([k]) => k === p.meal) || [, ''])[1] + (p.days > 1 ? ` · ${p.dayNo}. den z ${p.days}` : '');
+      return `<div class="today-card">${r ? thumbHtml(r, urls) : flowerThumb(p.title)}
+        <div class="info"><small>${esc(label)}</small><b>${esc(r ? r.title : p.title)}</b>
+          <div class="row-btns">${r && r.steps.length ? `<a class="btn small primary" href="#/vareni/${encodeURIComponent(r.id)}">👩‍🍳 Vařit</a>` : ''}
+          ${r ? `<a class="btn small" href="#/r/${encodeURIComponent(r.id)}">Recept</a>` : ''}</div></div>
+          ${r && p.dayNo === 1 ? pantryHint(pantryFor(r)) : ''}</div>`;
+    }).join(''), '<a class="link-btn" href="#/tyden">Týden ›</a>')
+    : suggestions.length ? sec('Co dnes uvařit?', `<p class="hint">Na dnešek nic v plánu. Co třeba…</p>
+        <div class="hrow">${suggestions.map((r) => mini(r, r.favorite ? '★ oblíbené' : r.categories[0] || '')).join('')}</div>`,
+      '<a class="link-btn" href="#/tyden">Naplánovat ›</a>') : '';
+
+  const pantryHtml = useFirst.length
+    ? sec('Spotřebujte nejdřív', `<div class="use-list">${useFirst.map(({ it, found }, i) => `
+        <button class="use-row" data-use="${i}">
+          <span class="use-ico">${PLACE[it.place]?.emoji || '🧺'}</span>
+          <span class="use-txt"><b>${esc(it.name)}</b><small>${esc([PLACE[it.place]?.label, it.spot, pantryAmount(it)].filter(Boolean).join(' · '))}</small></span>
+          ${ageBadge(it)}
+          <span class="use-cnt">${found.length ? `${found.length} ${plural(found.length, 'recept', 'recepty', 'receptů')} ›` : 'zásoby ›'}</span>
+        </button>`).join('')}</div>`, '<a class="link-btn" href="#/zasoby">Zásoby ›</a>')
+    : pantry && !pantry.length ? `<a class="invite" href="#/zasoby"><span class="doma-ico">🧊</span>
+        <span><b>Co máte v mrazáku?</b><small>Zapište si zásoby a připomenu, co spotřebovat dřív.</small></span>
+        <svg viewBox="0 0 24 24"><path d="M9 5l7 7-7 7"/></svg></a>` : '';
+
+  const cats = sortCats(recipes.flatMap((r) => r.categories));
+  const favCount = recipes.filter((r) => r.favorite).length;
+
+  app.innerHTML = `
+    <div class="hero">
+      <div><div class="script hello">${hello}</div><div class="sub">${esc(dateText)} · co dnes uvaříme?</div></div>
+      ${bouquet()}
+    </div>
+    <div class="search">${ICON.search}<input id="q" type="search" placeholder="Hledat recept nebo ingredienci…" autocomplete="off"></div>
+    <div id="homeRes" hidden></div>
+    <div id="homeBody">
+      ${cartBanner()}
+      ${pending.length ? `<a class="pending-link" href="#/more">✍️ ${pending.length} ${plural(pending.length, 'recept čeká', 'recepty čekají', 'receptů čeká')} na ${BY_CLAUDE ? 'přepis' : 'převod'}</a>` : ''}
+      ${todayHtml}
+      ${tomorrowThaw.map(({ r, items }) => `<a class="thaw-card" href="#/zasoby"><span class="doma-ico">🧊</span>
+        <span><b>Na zítra: ${esc(r.title)}</b><small>Vyndejte z mrazáku: ${esc(items.map((it) => pantryLine(it, false)).join(' · '))}, ať se do zítřka rozmrazí.</small></span></a>`).join('')}
+      ${pantryHtml}
+      <a class="doma-link" href="#/doma">
+        <span class="doma-ico">🧺</span>
+        <span><b>Co uvařit z toho, co je doma?</b><small>Zadejte suroviny a najdu recepty</small></span>
+        <svg viewBox="0 0 24 24"><path d="M9 5l7 7-7 7"/></svg>
+      </a>
+      ${season.length ? sec(`Sezóna: ${MONTHS[now.getMonth()]}`, `<div class="hrow">${season.map((r) => mini(r, r.categories[0] || '')).join('')}</div>`) : ''}
+      ${longAgo.length ? sec('Dlouho jste nevařili', `<div class="hrow">${longAgo.map((r) => mini(r, last[r.id] ? agoText(last[r.id]) : '★ dlouho ne')).join('')}</div>`) : ''}
+      ${family ? sec('Z rodinné kuchařky', `<a class="family-card" href="#/r/${encodeURIComponent(family.id)}">
+          ${thumbHtml(family, urls)}
+          <span><span class="script">${esc(family.title)}</span>
+          ${family.source ? `<small>${esc(family.source)}</small>` : ''}
+          ${family.notes ? `<em>${esc(family.notes.length > 110 ? family.notes.slice(0, 108) + '…' : family.notes)}</em>` : ''}</span></a>`) : ''}
+      ${sec('Kategorie', `<div class="cat-tiles">
+        ${cats.map((c) => `<button class="cat-tile" data-cat="${esc(c)}"><span>${CAT_EMOJI[c] || '🍽️'}</span>${esc(c)}<small>${recipes.filter((r) => r.categories.includes(c)).length}</small></button>`).join('')}
+        ${favCount ? `<button class="cat-tile" data-cat="fav"><span>★</span>Oblíbené<small>${favCount}</small></button>` : ''}
+        <button class="cat-tile all" data-cat="all"><span>📖</span>Všechny recepty<small>${recipes.length}</small></button>
+      </div>`)}
+    </div>`;
+
+  const showResults = async (title, list) => {
+    $('#homeBody').hidden = true;
+    const res = $('#homeRes');
+    res.hidden = false;
+    res.innerHTML = `<div class="result-info">${esc(title)}: ${list.length} ${plural(list.length, 'recept', 'recepty', 'receptů')}</div>
+      <div class="cards">${list.length ? await recipeCardsHtml(list) : empty('Nic nenalezeno', 'Zkuste jiné slovo, třeba jen část názvu.')}</div>`;
+  };
+  const hideResults = () => { $('#homeRes').hidden = true; $('#homeBody').hidden = false; };
+
+  $('#q').oninput = (e) => {
+    const v = e.target.value.trim();
+    if (!v) { hideResults(); return; }
+    showResults(`Hledání „${v}“`, recipes.filter((r) => matches(r, norm(v).split(/\s+/).filter(Boolean))));
+  };
+  app.onclick = (e) => {
+    const cat = e.target.closest('[data-cat]')?.dataset.cat;
+    if (cat) { state.filter = cat; state.query = ''; location.hash = '#/recepty'; return; }
+    if (e.target.closest('[data-cart]')) { openCartToPantry(route); return; }
+    const use = e.target.closest('[data-use]');
+    if (use) {
+      const { it, found } = useFirst[+use.dataset.use];
+      if (!found.length) { location.hash = '#/zasoby'; return; }
+      $('#q').value = '';
+      showResults(`Recepty s „${it.name}“`, found);
+      window.scrollTo(0, 0);
+    }
+  };
+}
+
 /* ================= Seznam receptů ================= */
 
 function matches(r, words) {
@@ -640,17 +930,12 @@ function matches(r, words) {
 }
 
 async function renderList() {
-  setTitle(APP_NAME);
+  setTitle('Recepty', true);
   const recipes = await loadRecipes();
   const cats = sortCats(recipes.flatMap((r) => r.categories));
   if (state.filter !== 'all' && state.filter !== 'fav' && !cats.includes(state.filter)) state.filter = 'all';
 
   app.innerHTML = `
-    <div class="hero">
-      <div><div class="script hello">Co dnes uvaříme?</div>
-      <div class="sub">${recipes.length} ${plural(recipes.length, 'recept', 'recepty', 'receptů')} v kuchařce</div></div>
-      ${bouquet()}
-    </div>
     <div class="search">${ICON.search}<input id="q" type="search" placeholder="Hledat recept nebo ingredienci…" value="${esc(state.query)}" autocomplete="off"></div>
     <div class="chips" id="chips">
       <button class="chip" data-f="all">Vše</button>
@@ -681,18 +966,7 @@ async function renderList() {
       $('#cards').innerHTML = empty('Nic nenalezeno', 'Zkuste jiné slovo, třeba jen část názvu.');
       return;
     }
-    const urls = await store.photoUrls(list.map((r) => r.photos[0]).filter(Boolean));
-    $('#cards').innerHTML = list.map((r) => {
-      const meta = r.status === 'ceka' ? `✍️ ${PENDING}`
-        : [r.categories.join(', '), formatMinutes(r.time_minutes), r.servings ? `${r.servings} ${plural(r.servings, 'porce', 'porce', 'porcí')}` : '']
-          .filter(Boolean).join(' · ');
-      const thumb = r.photos[0] && urls[r.photos[0]]
-        ? `<img class="thumb" src="${esc(urls[r.photos[0]])}" alt="" loading="lazy">`
-        : flowerThumb(r.title);
-      return `<a class="card" href="#/r/${encodeURIComponent(r.id)}">${thumb}
-        <div class="info"><div class="title">${esc(r.title)} ${r.favorite ? '<span class="star">★</span>' : ''}</div>
-        <div class="meta">${esc(meta || 'Bez kategorie')}</div></div></a>`;
-    }).join('');
+    $('#cards').innerHTML = await recipeCardsHtml(list);
   };
 
   $('#q').oninput = (e) => { state.query = e.target.value; draw(); };
@@ -1241,6 +1515,7 @@ async function renderCook(id) {
   if (!r || !r.steps.length) { location.replace('#/'); return; }
   setTitle(r.title, true);
   $('#tabbar').hidden = true;
+  $('#moreBtn').hidden = true;
   keepScreenOn();
   let i = state.cookStep?.id === id ? Math.min(state.cookStep.i, r.steps.length - 1) : 0;
   const short = r.title.length > 24 ? r.title.slice(0, 22) + '…' : r.title;
@@ -1266,7 +1541,7 @@ async function renderCook(id) {
     const next = $('#cNext');
     if (next) next.onclick = () => go(1);
     const done = $('#cDone');
-    if (done) done.onclick = () => { state.cookStep = null; toast('Dobrou chuť!'); location.hash = '#/r/' + encodeURIComponent(r.id); };
+    if (done) done.onclick = () => { state.cookStep = null; markCooked(r.id); leftoverSheet(r); };
     $$('[data-min]').forEach((b) => (b.onclick = () => startTimer(`${short}, krok ${i + 1}`, +b.dataset.min)));
     const ings = $('#cookIngs');
     if (ings) ings.onclick = showIngredients;
@@ -1519,6 +1794,8 @@ async function renderDoma() {
   let haves = [];
   try { haves = JSON.parse(localStorage.getItem('rc_doma')) || []; } catch { /* nic */ }
   let useStaples = localStorage.getItem('rc_doma_staples') !== '0';
+  // Co je zapsané v zásobách, se počítá samo (bez ručního zadávání)
+  const fromPantry = [...new Set(((await loadPantry().catch(() => [])) || []).filter(isPresent).map((p) => p.name))];
   const suggestions = [...new Set(recipes.flatMap((r) => r.ingredients.filter((i) => i.name).map((i) => i.name.toLowerCase())))]
     .filter((n) => n.length < 30).sort((a, b) => a.localeCompare(b, 'cs'));
 
@@ -1537,13 +1814,15 @@ async function renderDoma() {
 
   const save = () => localStorage.setItem('rc_doma', JSON.stringify(haves));
   const draw = () => {
-    const has = (q) => haves.some((h) => words(h).every((hw) => words(q).some((qw) => wordMatches(hw, qw))));
+    const has = (q) => [...haves, ...fromPantry].some((h) => words(h).every((hw) => words(q).some((qw) => wordMatches(hw, qw))));
     const quick = QUICK_HAVES.filter((q) => !has(q));
-    $('#haves').innerHTML = haves.length
+    $('#haves').innerHTML = (haves.length
       ? `<div class="group-title"><span>Mám doma (${haves.length})</span><button class="link-btn" type="button" id="clearHaves">Vymazat vše</button></div>
         <div class="chips wrap">${haves.map((h, i) => `<button class="chip on" data-del="${i}">${esc(h)} ✕</button>`).join('')}</div>`
-      : '';
-    $('#quick').innerHTML = `<div class="group-title"><span>${haves.length ? 'Přidat další' : 'Rychlý výběr'}</span></div>
+      : '')
+      + (fromPantry.length ? `<div class="group-title"><span>Ze zásob (${fromPantry.length})</span><a class="link-btn" href="#/zasoby">Upravit zásoby</a></div>
+        <div class="chips wrap">${fromPantry.map((h) => `<span class="chip on soft">${esc(h)}</span>`).join('')}</div>` : '');
+    $('#quick').innerHTML = `<div class="group-title"><span>${haves.length || fromPantry.length ? 'Přidat další' : 'Rychlý výběr'}</span></div>
        <div class="chips wrap">${quick.map((q) => `<button class="chip" data-add="${esc(q)}">+ ${esc(q)}</button>`).join('')}</div>`;
     const clear = $('#clearHaves');
     if (clear) clear.onclick = () => { haves = []; save(); draw(); };
@@ -1552,8 +1831,8 @@ async function renderDoma() {
 
   const drawResults = () => {
     const res = $('#domaRes');
-    if (!haves.length) { res.innerHTML = ''; return; }
-    const hw = haves.map(words).filter((h) => h.length);
+    if (!haves.length && !fromPantry.length) { res.innerHTML = ''; return; }
+    const hw = [...haves, ...fromPantry].map(words).filter((h) => h.length);
     const found = recipes.map((r) => ({ r, ...domaScore(r, hw, useStaples) }))
       .filter((x) => x.matched > 0)
       .sort((a, b) => a.missing.length - b.missing.length || b.matched - a.matched || a.r.title.localeCompare(b.r.title, 'cs'));
@@ -1731,6 +2010,7 @@ async function renderPlan(preselectRecipeId) {
   const load = async () => {
     // O týden dřív kvůli jídlům „na více dní“, která začala minulý týden
     plan = await store.listPlan(isoDay(addDays(state.week, -14)), isoDay(addDays(state.week, 6)));
+    await loadPantry().catch(() => {});
   };
 
   // Které položky jídelníčku připadají na daný den (i pokračování vícedenních jídel)
@@ -1769,6 +2049,7 @@ async function renderPlan(preselectRecipeId) {
                 ${r ? '' : '<span class="idea">💡 nápad</span>'}
                 ${p.days > 1 ? `<span class="days">${p.dayNo}. den z ${p.days}</span>` : ''}
                 ${p.note ? `<small>${esc(p.note)}</small>` : ''}
+                ${r && p.dayNo === 1 && p.day >= today ? pantryHint(pantryFor(r)) : ''}
                 <button class="edit" data-edit="${esc(p.id)}" aria-label="Upravit">${ICON.edit}</button>
                 <button class="del" data-del="${esc(p.id)}" aria-label="Odebrat">${ICON.x}</button>
               </div>`;
@@ -1802,6 +2083,7 @@ async function renderPlan(preselectRecipeId) {
     try { done = JSON.parse(localStorage.getItem('bk_plan_shopped')) || []; } catch { /* nic */ }
     const fresh = entries.filter((p) => !done.includes(p.id));
     if (!fresh.length) { toast('Suroviny na tato jídla už v nákupu jsou'); return; }
+    await loadPantry().catch(() => {});
     const atHome = homeFilter();
     const items = [], skipped = new Set();
     for (const p of fresh) {
@@ -1842,7 +2124,9 @@ async function renderPlan(preselectRecipeId) {
 
     const drawSheet = () => {
       const words = norm(q).split(/\s+/).filter(Boolean);
-      const list = recipes.filter((r) => matches(r, words)).slice(0, 40);
+      // Nahoru recepty, na které už je něco v zásobách
+      const list = recipes.filter((r) => matches(r, words)).map((r) => ({ r, have: pantryFor(r) }))
+        .sort((a, b) => (b.have.length > 0) - (a.have.length > 0)).slice(0, 40);
       sheet.innerHTML = `<div class="sheet form">
         <div class="sheet-head"><b>${editing ? 'Upravit v jídelníčku' : 'Přidat do jídelníčku'}</b><button class="icon-btn" id="shClose" aria-label="Zavřít">${ICON.x}</button></div>
         <label>${editing && editing.days > 1 ? 'Od kterého dne' : 'Den'}</label>
@@ -1857,7 +2141,7 @@ async function renderPlan(preselectRecipeId) {
         </div>
         ${mode === 'recept' ? `
           <input type="text" id="shQ" placeholder="Hledat recept…" value="${esc(q)}" autocomplete="off">
-          <div class="pick-list">${list.map((r) => `<button type="button" class="pick ${chosen === r.id ? 'on' : ''}" data-r="${esc(r.id)}">${esc(r.title)}<small>${esc(r.categories.join(', '))}</small></button>`).join('') || '<div class="day-empty">Nic nenalezeno</div>'}</div>`
+          <div class="pick-list">${list.map(({ r, have }) => `<button type="button" class="pick ${chosen === r.id ? 'on' : ''}" data-r="${esc(r.id)}">${esc(r.title)}<small>${esc(r.categories.join(', '))}</small>${have.length ? `<small class="have">máte doma: ${esc(have.map((it) => pantryLine(it)).join(', '))}</small>` : ''}</button>`).join('') || '<div class="day-empty">Nic nenalezeno</div>'}</div>`
         : `
           <input type="text" id="shIdea" placeholder="např. Zkusit thajské kari" value="${esc(idea)}" autocomplete="off">`}
         <input type="text" id="shNote" placeholder="poznámka, odkaz… (nepovinné)" value="${esc(note)}" autocomplete="off" style="margin-top:8px">
@@ -2016,10 +2300,32 @@ const shopMsg = ({ added, merged }) => {
   return parts.length ? `Do nákupu: ${parts.join(', ')}` : 'Vše už v nákupu je';
 };
 
+// Co se kupuje často: telefon počítá, co se nakoupilo (košík); od druhého nákupu to nabídne jedním ťuknutím
+function recordBought(items) {
+  try {
+    const hist = JSON.parse(localStorage.getItem('bk_shop_hist') || '[]');
+    for (const i of items) {
+      const h = hist.find((x) => sameName(x.name, i.name));
+      if (h) { h.n++; h.amount = i.amount || h.amount || null; h.last = Date.now(); }
+      else hist.push({ name: i.name, n: 1, amount: i.amount || null, last: Date.now() });
+    }
+    hist.sort((a, b) => b.n - a.n || b.last - a.last);
+    localStorage.setItem('bk_shop_hist', JSON.stringify(hist.slice(0, 200)));
+  } catch { /* bez úložiště */ }
+}
+function frequentBuys(limit = 8) {
+  let hist = [];
+  try { hist = JSON.parse(localStorage.getItem('bk_shop_hist') || '[]'); } catch { /* nic */ }
+  const open = state.shopping.filter((i) => !i.checked);
+  return hist.filter((h) => h.n >= 2 && !open.some((i) => sameName(i.name, h.name))).slice(0, limit);
+}
+
 // Suroviny, které jsou doma (seznam z „Co je doma“ a volitelně sůl, pepř…)
 function homeFilter() {
   let haves = [];
   try { haves = JSON.parse(localStorage.getItem('rc_doma')) || []; } catch { /* nic */ }
+  // I to, co je zapsané v zásobách (načtené předem přes loadPantry)
+  haves = [...haves, ...(state.pantry || []).filter(isPresent).map((p) => p.name)];
   const useStaples = localStorage.getItem('rc_doma_staples') !== '0';
   const hw = haves.map(words).filter((h) => h.length);
   return (name) => {
@@ -2038,6 +2344,7 @@ async function renderShop() {
       <input type="text" id="newItem" placeholder="Přidat položku, např. 2 l mléka" autocomplete="off">
       <button class="btn primary" type="submit">Přidat</button>
     </form>
+    <div id="frequent"></div>
     <div id="shopBody"><div class="loading">Načítám…</div></div>`;
 
   // Položka, kterou právě upravujeme (název a množství – třeba „1 balení“ místo „2 ks“)
@@ -2075,6 +2382,16 @@ async function renderShop() {
 
   const draw = () => {
     if (location.hash !== '#/shop') return;
+    const freq = frequentBuys();
+    $('#frequent').innerHTML = freq.length ? `<div class="chips wrap quick-buy"><span class="quick-label">Často kupujete:</span>${freq.map((h, k) =>
+      `<button class="chip" data-freq="${k}">+ ${esc(h.name)}</button>`).join('')}</div>` : '';
+    $('#frequent').onclick = async (e) => {
+      const h = freq[e.target.closest('[data-freq]')?.dataset.freq];
+      if (!h) return;
+      const pa = h.amount ? parseIngredient(`${h.amount} _`) : null;
+      try { await addToShopping([{ name: h.name, qty: pa?.qty ?? null, unit: pa?.unit || '', amount: h.amount }]); draw(); }
+      catch (err) { toast('Nepodařilo se přidat: ' + err.message); }
+    };
     const open = state.shopping.filter((i) => !i.checked);
     const done = state.shopping.filter((i) => i.checked);
     updateShopBadge();
@@ -2088,7 +2405,8 @@ async function renderShop() {
           ${groups.map(([k, list]) => `<div class="dept-title">${DEPT_LABEL[k]}</div>
             <ul class="shop-list">${list.map(item).join('')}</ul>`).join('')}` : empty('Vše nakoupeno', 'Hezky jste to zvládli.')}
          ${done.length ? `<div class="group-title"><span>V košíku (${done.length})</span>
-            <button class="link-btn" id="clearDone">Smazat odškrtnuté</button></div>
+            <button class="link-btn" id="clearDone">Vyprázdnit košík</button></div>
+          <p class="hint">Doma nakoupené uložíte do zásob v záložce Zásoby.</p>
           <ul class="shop-list">${done.map(item).join('')}</ul>` : ''}`;
     const share = $('#shareBtn');
     if (share) share.onclick = () => navigator.share({
@@ -2100,6 +2418,7 @@ async function renderShop() {
     const clear = $('#clearDone');
     if (clear) clear.onclick = async () => {
       const ids = done.map((i) => i.id);
+      recordBought(done);
       state.shopping = state.shopping.filter((i) => !i.checked);
       draw();
       try { await store.deleteShopping(ids); } catch (e) { toast('Chyba: ' + e.message); }
@@ -2193,6 +2512,885 @@ async function renderShop() {
   store.onShoppingChange(async () => { await loadShopping(); if (!editing) draw(); });
   await loadShopping();
   draw();
+}
+
+/* ================= Zásoby: mrazák, lednice, spíž, sklep ================= */
+
+// Místa si každý upraví sám (název, ikona, pořadí, šuplíky). Druh místa říká, jak se v něm jídlo uchovává:
+// podle něj se odhaduje trvanlivost (lednice ve dnech, ostatní v měsících).
+const PLACE_KINDS = [['mrazak', 'Mrazák'], ['lednice', 'Lednice'], ['spiz', 'Spíž'], ['sklep', 'Sklep']];
+const PLACE_EXAMPLE = { mrazak: '3 porce guláše', lednice: '2 jogurty', spiz: '1 kg mouky', sklep: '6 sklenic okurek' };
+const PLACE_EMOJIS = ['🧊', '❄️', '🥛', '🥫', '🍯', '🥔', '🍷', '📦', '🧺', '🏠', '🏡', '🚗'];
+const DEFAULT_PLACES = [['mrazak', '🧊', 'Mrazák'], ['lednice', '🥛', 'Lednice'], ['spiz', '🥫', 'Spíž'], ['sklep', '🍯', 'Sklep']]
+  .map(([id, emoji, name], sort) => ({ id, name, emoji, kind: id, sort, spots: [] }));
+
+// PLACES = [[id, ikona, název]] v pořadí; PLACE[id] = {emoji, label, example, kind, spots}
+let PLACES = [], PLACE = {};
+function setPlaces(rows) {
+  state.places = [...rows].sort((a, b) => (a.sort ?? 0) - (b.sort ?? 0) || String(a.name).localeCompare(b.name, 'cs'));
+  PLACES = state.places.map((p) => [p.id, p.emoji || '🧺', p.name]);
+  PLACE = Object.fromEntries(state.places.map((p) => [p.id, { emoji: p.emoji || '🧺', label: p.name, kind: p.kind || 'spiz',
+    example: PLACE_EXAMPLE[p.kind] || PLACE_EXAMPLE.spiz, spots: Array.isArray(p.spots) ? p.spots : [] }]));
+}
+setPlaces(DEFAULT_PLACES);
+const placesOfKind = (...kinds) => PLACES.filter(([k]) => kinds.includes(PLACE[k].kind));
+
+// Načte místa; prázdná databáze dostane výchozí čtyři (pevná id, takže dva telefony nic nezdvojí).
+// Bez tabulky v databázi zůstanou výchozí místa a úpravy ukážou hlášku.
+async function loadPlaces(force) {
+  if (state.placesLoaded && !force) return state.places;
+  try {
+    let rows = await store.listPlaces();
+    if (!rows.length) { rows = DEFAULT_PLACES.map((p) => ({ ...p, spots: [] })); await store.savePlaces(rows); }
+    setPlaces(rows);
+    state.placesError = null;
+  } catch (e) { state.placesError = e.message; }
+  state.placesLoaded = true;
+  return state.places;
+}
+
+// Šuplík, který ještě v seznamu místa není, se tam připíše (pro nabídku a pořadí)
+async function rememberSpot(placeId, spot) {
+  const p = state.places.find((x) => x.id === placeId);
+  if (!spot || !p || state.placesError || (p.spots || []).includes(spot)) return;
+  p.spots = [...(p.spots || []), spot];
+  setPlaces(state.places);
+  try { await store.savePlaces([p]); } catch { /* nevadí, šuplík zůstane u věci */ }
+}
+
+// Jak dlouho věc vydrží: v lednici ve dnech, jinde v měsících. Rozhoduje první pravidlo, kterému odpovídá začátek slova.
+const KEEP = {
+  mrazak: [[['vyvar', 'polevk', 'gulas', 'omack', 'porce', 'porci', 'svickov', 'rizek', 'rizk', 'knedl', 'zbyt', 'uvaren'], 3],
+    [['mlet', 'ryb', 'losos', 'krevet', 'tresk', 'kapr', 'pstruh'], 3],
+    [['klobas', 'parek', 'parky', 'slanin', 'sunk', 'uzen'], 2],
+    [['kure', 'kurec', 'kruti', 'kachn', 'husa', 'husi', 'drubez'], 9],
+    [['maso', 'hove', 'vepr', 'telec', 'zver', 'srnc', 'jelen', 'kotlet', 'plec', 'krkovic'], 6],
+    [['chleb', 'pecivo', 'rohlik', 'housk', 'baget', 'buchty', 'kolac', 'babovk', 'dort', 'test'], 3],
+    [['jahod', 'malin', 'boruvk', 'ovoce', 'tresn', 'visn', 'svestk', 'merunk', 'rybiz', 'ostruzin'], 10],
+    [['zelenin', 'hrach', 'hrasek', 'fazolk', 'spenat', 'brokolic', 'kukuric', 'mrkev', 'paprik', 'kopr', 'petrzel', 'bylink', 'dyn'], 10],
+    [['masl', 'zmrzlin'], 6]],
+  lednice: [[['vyvar', 'polevk', 'gulas', 'omack', 'porce', 'porci', 'zbyt', 'uvaren', 'svickov'], 3],
+    [['mlet', 'ryb', 'kure', 'kurec', 'maso', 'hove', 'vepr', 'krut'], 2],
+    [['mlek', 'mleko', 'smetan', 'jogurt', 'tvaroh', 'kefir', 'salat'], 5],
+    [['syr', 'masl', 'sunk', 'salam', 'vejce', 'vajic', 'klobas', 'parek'], 14]],
+  spiz: [[['zavar', 'kompot', 'dzem', 'marmelad', 'lecho', 'sterilov', 'nalozen'], 12]],
+  sklep: [[['zavar', 'kompot', 'dzem', 'marmelad', 'lecho', 'sterilov', 'nalozen', 'okurk'], 12], [['brambor', 'jablk', 'cibul'], 4]],
+};
+const KEEP_DEFAULT = { mrazak: 6, lednice: 5 };
+
+function suggestBestBefore(name, place, from = isoDay(new Date())) {
+  const ws = words(name);
+  const kind = PLACE[place]?.kind || place;
+  const rule = (KEEP[kind] || []).find(([stems]) => stems.some((st) => ws.some((w) => w.startsWith(st))));
+  const n = rule ? rule[1] : KEEP_DEFAULT[kind];
+  if (!n) return null;
+  const d = parseDay(from);
+  if (kind === 'lednice') d.setDate(d.getDate() + n); else d.setMonth(d.getMonth() + n);
+  return isoDay(d);
+}
+
+const daysBetween = (a, b) => Math.round((parseDay(b) - parseDay(a)) / 864e5);
+const isPresent = (it) => it.qty == null || it.qty > 0;
+const runningLow = (it) => it.min_qty != null && it.qty != null && it.qty < it.min_qty;
+
+// 'old' = po době, 'soon' = spotřebovat brzy, 'ok'
+function pantryStatus(it) {
+  if (!it.best_before || !isPresent(it)) return 'ok';
+  const left = daysBetween(isoDay(new Date()), it.best_before);
+  const total = Math.max(1, daysBetween(it.stored_on || it.best_before, it.best_before));
+  if (left < 0) return 'old';
+  return left <= Math.max(2, total * 0.2) ? 'soon' : 'ok';
+}
+
+function ageText(storedOn) {
+  const d = daysBetween(storedOn || isoDay(new Date()), isoDay(new Date()));
+  if (d <= 0) return 'dnes';
+  if (d === 1) return 'včera';
+  if (d < 14) return `${d} ${plural(d, 'den', 'dny', 'dní')}`;
+  if (d < 60) return `${Math.round(d / 7)} týd.`;
+  if (d < 730) return `${Math.round(d / 30.4)} měs.`;
+  return `${Math.round(d / 365)} r.`;
+}
+
+const ageBadge = (it) => `<span class="age ${pantryStatus(it)}" title="${it.best_before
+  ? `Spotřebovat do ${esc(shortDate(parseDay(it.best_before)))} ${parseDay(it.best_before).getFullYear()}` : 'Bez data spotřeby'}">${ageText(it.stored_on)}</span>`;
+
+const COUNTABLE = /^(ks|kus|porc|krabi|sklen|balen|bal\b|bal\.|sáč|sác|plechov|kelím|kostk|$)/i;
+
+function pantryAmount(it) {
+  if (it.qty == null) return '';
+  let u = it.unit || '';
+  if (/^porc/i.test(u)) u = plural(it.qty, 'porce', 'porce', 'porcí');
+  if (!u) u = 'ks';
+  return `${formatQty(it.qty, u)} ${u}`;
+}
+
+async function loadPantry(force) {
+  if (!state.pantry || force) state.pantry = await store.listPantry();
+  return state.pantry;
+}
+
+function newPantryItem(fields) {
+  const it = { id: uuid(), name: '', place: 'mrazak', spot: null, qty: null, unit: '', stored_on: isoDay(new Date()),
+    min_qty: null, recipe_id: null, note: null, created_at: new Date().toISOString(), ...fields };
+  // Jednotka napoví druh: „porce“ = uvařené jídlo
+  if (!('best_before' in fields)) it.best_before = suggestBestBefore(`${it.name} ${it.unit || ''}`, it.place, it.stored_on);
+  return it;
+}
+
+// Přidá do zásob. V mrazáku a lednici je každá dávka zvlášť (má své datum); ve spíži a sklepě se stejné věci sečtou.
+// Věc, která došla („mít vždy doma“), se doplní.
+async function addToPantry(raw) {
+  await loadPantry();
+  const out = [], adds = [];
+  for (const r of raw) {
+    const it = newPantryItem(r);
+    const sameUnit = (p) => (p.unit || '') === (it.unit || '');
+    const ex = state.pantry.find((p) => p.place === it.place && sameName(p.name, it.name)
+      && (!isPresent(p) || p.min_qty != null || (sameUnit(p) && (p.place === 'spiz' || p.place === 'sklep'))));
+    if (!ex) { adds.push(it); out.push(it); continue; }
+    let patch;
+    if (ex.min_qty != null) {
+      // Hlídaná věc („mít vždy doma“): přičíst, a když množství z nákupu neznáme, počítat aspoň s minimem
+      const qty = it.qty != null && (sameUnit(ex) || !isPresent(ex)) ? (isPresent(ex) ? ex.qty || 0 : 0) + it.qty : Math.max(ex.qty || 0, ex.min_qty);
+      patch = { qty, unit: it.qty != null && !isPresent(ex) ? it.unit : ex.unit, stored_on: it.stored_on, best_before: it.best_before };
+    } else if (!isPresent(ex)) {
+      patch = { qty: it.qty, unit: it.unit, stored_on: it.stored_on, best_before: it.best_before };
+    } else {
+      patch = { qty: it.qty == null ? ex.qty : (ex.qty || 0) + it.qty };
+    }
+    Object.assign(ex, patch);
+    await store.updatePantry(ex.id, patch);
+    out.push(ex);
+  }
+  if (adds.length) { await store.addPantry(adds); state.pantry.push(...adds); }
+  return out;
+}
+
+// Když něco z „mít vždy doma“ dochází, přidá to do nákupu (pokud tam ještě není)
+async function ensureShopping(it) {
+  await loadShopping();
+  if (state.shopping.some((s) => !s.checked && sameName(s.name, it.name))) return false;
+  await addToShopping([{ name: it.name }]);
+  return true;
+}
+
+// Vyndat kus (−1) nebo všechno; s možností vrátit
+async function takeFromPantry(it, all, redraw) {
+  const before = { ...it };
+  const left = all || it.qty == null || !COUNTABLE.test(it.unit || '') ? 0 : Math.max(0, Math.round((it.qty - 1) * 1000) / 1000);
+  const keep = it.min_qty != null;
+  try {
+    if (!left && !keep) {
+      state.pantry = state.pantry.filter((p) => p.id !== it.id);
+      redraw();
+      await store.deletePantry([it.id]);
+    } else {
+      it.qty = left;
+      redraw();
+      await store.updatePantry(it.id, { qty: left });
+    }
+    let msg = left ? `${it.name}: zbývá ${pantryAmount(it)}` : `${it.name}: vyndáno`;
+    if (runningLow(it) && await ensureShopping(it)) { msg += ', přidáno do nákupu'; redraw(); }
+    toast(msg, { label: 'Vrátit', fn: async () => {
+      try {
+        if (state.pantry.includes(it)) { Object.assign(it, before); await store.updatePantry(it.id, { qty: before.qty }); }
+        else { state.pantry.push(before); await store.addPantry([before]); }
+        redraw();
+      } catch (e) { toast('Nepodařilo se vrátit: ' + e.message); }
+    } });
+  } catch (e) { toast('Chyba: ' + e.message); }
+}
+
+async function renderPantry() {
+  setTitle('Zásoby');
+  let place = localStorage.getItem('bk_place') || 'mrazak';
+  await loadPlaces(true);
+  if (!PLACE[place]) place = PLACES[0][0];
+  let q = '';
+  try { await loadPantry(true); } catch (e) {
+    app.innerHTML = empty('Zásoby nejdou načíst', esc(e.message));
+    return;
+  }
+  app.innerHTML = `
+    <div class="hero"><div><div class="script hello">Co máme doma</div>
+      <div class="sub" id="pSub"></div></div>${bouquet()}</div>
+    <div id="pCart"></div>
+    <div class="chips places" id="places"></div>
+    <form class="add-row form" id="pAdd">
+      <input type="text" id="pIn" autocomplete="off" aria-label="Přidat do zásob">
+      <button class="btn primary" type="submit">Přidat</button>
+    </form>
+    <div class="search slim">${ICON.search}<input id="pQ" type="search" placeholder="Kde mám…? (hledá všude)" autocomplete="off"></div>
+    <div id="pBody"></div>`;
+
+  const row = (it, showPlace) => {
+    const amount = pantryAmount(it);
+    const where = showPlace ? [`${PLACE[it.place]?.emoji || ''} ${PLACE[it.place]?.label || it.place}`, it.spot].filter(Boolean).join(', ') : '';
+    const extra = [where, it.recipe_id ? '📖 z receptu' : '', it.min_qty != null ? `mít aspoň ${formatQty(it.min_qty, it.unit)}` : '', it.note || '']
+      .filter(Boolean).join(' · ');
+    const minus = it.qty > 1 && COUNTABLE.test(it.unit || '');
+    return `<li data-id="${esc(it.id)}">
+      <div class="txt" data-act="edit"><span class="nm">${esc(it.name)}</span>${amount ? ` <span class="amt">${esc(amount)}</span>` : ''}
+        ${extra ? `<span class="from">${esc(extra)}</span>` : ''}</div>
+      ${ageBadge(it)}
+      <button class="btn small" data-act="${minus ? 'minus' : 'take'}">${minus ? '−1' : 'Vyndat'}</button>
+    </li>`;
+  };
+
+  const draw = () => {
+    if (location.hash !== '#/zasoby') return;
+    const all = state.pantry;
+    const present = all.filter(isPresent);
+    const count = (k) => present.filter((it) => it.place === k).length;
+    $('#pCart').innerHTML = cartBanner();
+    $('#places').innerHTML = PLACES.map(([k, emoji, label]) =>
+      `<button class="chip ${k === place && !q ? 'on' : ''}" data-place="${k}">${emoji} ${esc(label)}${count(k) ? ` <b>${count(k)}</b>` : ''}</button>`).join('')
+      + '<button class="chip manage" data-manage>✎ Místa</button>';
+    $('#pIn').placeholder = `Do: ${PLACE[place].label.toLowerCase()}, např. ${PLACE[place].example}`;
+    const soon = present.filter((it) => pantryStatus(it) !== 'ok').length;
+    $('#pSub').textContent = present.length
+      ? `${present.length} ${plural(present.length, 'věc', 'věci', 'věcí')} v zásobách${soon ? ` · ${soon} spotřebovat brzy` : ''}`
+      : 'Zapište si, co máte v mrazáku a ve spíži.';
+
+    const body = $('#pBody');
+    if (q) {
+      const ws = norm(q).split(/\s+/).filter(Boolean);
+      const found = present.filter((it) => ws.every((w) => norm([it.name, it.spot, it.note].join(' ')).includes(w)));
+      body.innerHTML = found.length
+        ? `<div class="group-title"><span>Nalezeno (${found.length})</span></div><ul class="shop-list pantry-list">${found.map((it) => row(it, true)).join('')}</ul>`
+        : empty('Nic takového doma není', 'Zkuste jiné slovo, nebo to přidejte do nákupu.');
+      return;
+    }
+    const here = present.filter((it) => it.place === place)
+      .sort((a, b) => (a.best_before || '9').localeCompare(b.best_before || '9') || a.name.localeCompare(b.name, 'cs'));
+    const low = all.filter((it) => it.place === place && runningLow(it));
+    const order = PLACE[place].spots;
+    const pos = (sp) => (order.includes(sp) ? order.indexOf(sp) : 1000);
+    const spots = [...new Set(here.map((it) => it.spot || ''))]
+      .sort((a, b) => (!a) - (!b) || pos(a) - pos(b) || a.localeCompare(b, 'cs', { numeric: true }));
+    const lowHtml = low.length ? `<div class="group-title"><span>Došlo nebo dochází (${low.length})</span></div>
+      <ul class="shop-list pantry-list low">${low.map((it) => {
+        const inShop = state.shopping.some((s) => !s.checked && sameName(s.name, it.name));
+        return `<li data-id="${esc(it.id)}"><div class="txt" data-act="edit"><span class="nm">${esc(it.name)}</span>
+          <span class="from">${isPresent(it) ? `zbývá ${esc(pantryAmount(it))}, ` : ''}mít aspoň ${esc(formatQty(it.min_qty, it.unit))}</span></div>
+          ${inShop ? '<span class="age ok">v nákupu</span>' : `<button class="btn small" data-act="shop">${ICON.cart}</button>`}</li>`;
+      }).join('')}</ul>` : '';
+    body.innerHTML = (here.length
+      ? checkLine(place, here.length) + spots.map((sp) => `${spots.length > 1 || sp ? `<div class="dept-title">${esc(sp || 'Ostatní')}</div>` : ''}
+          <ul class="shop-list pantry-list">${here.filter((it) => (it.spot || '') === sp).map((it) => row(it)).join('')}</ul>`).join('')
+        + `<p class="hint legend"><span class="age ok">ok</span> <span class="age soon">spotřebovat brzy</span> <span class="age old">po době</span>
+           Ťuknutím na položku změníte šuplík, množství nebo datum.</p>`
+      : empty(`${esc(PLACE[place].label)}: zatím nic`, `Přidejte první věc nahoře, třeba „${PLACE[place].example}“. Šuplík a datum doplníte ťuknutím na položku.`))
+      + lowHtml;
+  };
+
+  $('#pCart').onclick = (e) => { if (e.target.closest('[data-cart]')) openCartToPantry(draw); };
+  $('#places').onclick = (e) => {
+    if (e.target.closest('[data-manage]')) { openPlacesSheet(() => { if (!PLACE[place]) place = PLACES[0][0]; draw(); }); return; }
+    const k = e.target.closest('[data-place]')?.dataset.place;
+    if (!k) return;
+    place = k;
+    q = '';
+    $('#pQ').value = '';
+    try { localStorage.setItem('bk_place', k); } catch { /* bez úložiště */ }
+    draw();
+  };
+  $('#pQ').oninput = (e) => { q = e.target.value.trim(); draw(); };
+  $('#pAdd').onsubmit = async (e) => {
+    e.preventDefault();
+    const v = $('#pIn').value.trim();
+    if (!v) return;
+    const p = parseIngredient(v);
+    if (!p || p.section) return;
+    let spot = null;
+    try { spot = localStorage.getItem('bk_spot_' + place) || null; } catch { /* nic */ }
+    // Věc, kterou už telefon v tomto místě viděl, jde do svého šuplíku
+    const mem = rememberedPlace(p.name);
+    if (mem && mem.place === place && mem.spot) spot = mem.spot;
+    $('#pIn').value = '';
+    try {
+      const name = capitalize(p.name);
+      rememberPlace(name, place, spot);
+      const [it] = await addToPantry([{ name, qty: p.qty, unit: p.unit || '', place, spot }]);
+      draw();
+      toast(`Přidáno: ${it.name}${spot ? ` (${spot})` : ''}`, { label: 'Upravit', fn: () => openPantrySheet(it, draw) });
+    } catch (err) { toast('Nepodařilo se přidat: ' + err.message); }
+  };
+  $('#pBody').onclick = async (e) => {
+    if (e.target.closest('[data-check]')) { openCheckSheet(place, draw); return; }
+    const act = e.target.closest('[data-act]')?.dataset.act;
+    const it = state.pantry.find((p) => p.id === e.target.closest('li')?.dataset.id);
+    if (!act || !it) return;
+    if (act === 'edit') openPantrySheet(it, draw);
+    if (act === 'minus') takeFromPantry(it, false, draw);
+    if (act === 'take') takeFromPantry(it, true, draw);
+    if (act === 'shop') {
+      try { await ensureShopping(it); toast(`${it.name}: přidáno do nákupu`); draw(); } catch (err) { toast('Chyba: ' + err.message); }
+    }
+  };
+  store.onPantryChange(async () => {
+    try { await loadPantry(true); } catch { return; }
+    if (!$('.sheet-wrap')) draw();
+  });
+  loadShopping().then(draw);
+  draw();
+}
+
+// Doma po nákupu: košík (odškrtnuté v nákupu) → zásoby. Každá věc s místem (mražené do mrazáku, maso a mléčné do lednice…);
+// co se neukládá (třeba drogerie), jen zmizí z košíku.
+const cartItems = () => state.shopping.filter((i) => i.checked);
+const cartBanner = () => {
+  const n = cartItems().length;
+  return n ? `<button class="cart-banner" data-cart><span class="doma-ico">🛍️</span>
+    <span><b>Nakoupeno: ${n} ${plural(n, 'věc', 'věci', 'věcí')} v košíku</b><small>Uložte je do zásob, ať víte, co doma máte.</small></span>
+    <svg viewBox="0 0 24 24"><path d="M9 5l7 7-7 7"/></svg></button>` : '';
+};
+
+// Kam se která věc obvykle ukládá: telefon si pamatuje poslední místo a šuplík, jinak se vezme ze zásob
+function rememberedPlace(name) {
+  try {
+    const hit = JSON.parse(localStorage.getItem('bk_place_for') || '[]').find((x) => sameName(x.name, name));
+    if (hit && PLACE[hit.place]) return hit;
+  } catch { /* bez úložiště */ }
+  const it = (state.pantry || []).find((p) => sameName(p.name, name) && PLACE[p.place]);
+  return it ? { place: it.place, spot: it.spot || null } : null;
+}
+function rememberPlace(name, place, spot) {
+  try {
+    const list = JSON.parse(localStorage.getItem('bk_place_for') || '[]').filter((x) => !sameName(x.name, name));
+    list.unshift({ name, place, spot: spot || null });
+    localStorage.setItem('bk_place_for', JSON.stringify(list.slice(0, 300)));
+  } catch { /* bez úložiště */ }
+}
+const capitalize = (s) => s.charAt(0).toLocaleUpperCase('cs') + s.slice(1);
+
+async function openCartToPantry(onDone) {
+  await loadPlaces();
+  await loadShopping();
+  await loadPantry().catch(() => {});
+  const guess = (i) => {
+    const kind = { mrazene: 'mrazak', maso: 'lednice', mlecne: 'lednice', zelenina: 'lednice' }[i.dept || deptOf(i.name)] || 'spiz';
+    return { place: (placesOfKind(kind)[0] || PLACES[0])[0], spot: null };
+  };
+  const rows = cartItems().map((i) => ({ i, on: true, name: capitalize(i.name), ...(rememberedPlace(i.name) || guess(i)) }));
+  if (!rows.length) { toast('Košík je prázdný'); return; }
+  const sheet = document.createElement('div');
+  sheet.className = 'sheet-wrap';
+  document.body.appendChild(sheet);
+  const drawSheet = () => {
+    const n = rows.filter((r) => r.on).length;
+    sheet.innerHTML = `<div class="sheet">
+      <div class="sheet-head"><b>Nakoupeno: uložit do zásob</b><button class="icon-btn" data-close aria-label="Zavřít">${ICON.x}</button></div>
+      <p class="hint">Zaškrtnuté uložíte do vybraného místa, název jde přepsat. Co nezaškrtnete (třeba drogerie), jen zmizí z košíku.</p>
+      <ul class="to-pantry cart">${rows.map((row, k) => `<li>
+        <input type="checkbox" data-on="${k}" ${row.on ? 'checked' : ''} aria-label="Uložit do zásob">
+        <div class="cart-name"><input type="text" data-name="${k}" value="${esc(row.name)}" ${row.on ? '' : 'disabled'} aria-label="Název">
+          <small>${esc([row.i.amount, row.spot && row.on ? `→ ${row.spot}` : ''].filter(Boolean).join(' '))}</small></div>
+        <select class="field" data-place="${k}" ${row.on ? '' : 'disabled'}>${PLACES.map(([id, emoji, label]) =>
+          `<option value="${id}" ${row.place === id ? 'selected' : ''}>${emoji} ${esc(label)}</option>`).join('')}</select></li>`).join('')}</ul>
+      <div class="row"><button class="btn primary block" id="tpSave">${n ? `Uložit ${n} ${plural(n, 'věc', 'věci', 'věcí')} a vyprázdnit košík` : 'Jen vyprázdnit košík'}</button></div>
+    </div>`;
+  };
+  // Psaní názvu nepřekresluje (zůstane kurzor), jen si ho zapamatuje
+  sheet.oninput = (e) => { if (e.target.dataset.name != null) rows[+e.target.dataset.name].name = e.target.value; };
+  sheet.onchange = (e) => {
+    const t = e.target;
+    if (t.dataset.name != null) return;
+    if (t.dataset.on != null) rows[+t.dataset.on].on = t.checked;
+    if (t.dataset.place != null) {
+      const row = rows[+t.dataset.place];
+      row.place = t.value;
+      // Jiné místo = šuplík z minula neplatí, leda by si ho telefon pamatoval právě pro toto místo
+      const mem = rememberedPlace(row.i.name);
+      row.spot = mem && mem.place === row.place ? mem.spot : null;
+    }
+    drawSheet();
+  };
+  sheet.onclick = async (e) => {
+    if (e.target === sheet || e.target.closest('[data-close]')) { sheet.remove(); return; }
+    if (e.target.id !== 'tpSave') return;
+    const chosen = rows.filter((r) => r.on);
+    e.target.disabled = true;
+    try {
+      if (chosen.length) {
+        await addToPantry(chosen.map(({ i, name, place, spot }) => {
+          // Množství jako číslo; starší nákup ho má jen jako text
+          const pa = i.qty == null && i.amount ? parseIngredient(`${i.amount} _`) : null;
+          const nm = capitalize(name.trim() || i.name);
+          rememberPlace(i.name, place, spot);
+          if (nm !== capitalize(i.name)) rememberPlace(nm, place, spot);
+          return { name: nm, qty: i.qty ?? pa?.qty ?? null, unit: (i.qty != null ? i.unit : pa?.unit) || '', place, spot };
+        }));
+      }
+      const ids = rows.map(({ i }) => i.id);
+      recordBought(rows.map(({ i }) => i));
+      state.shopping = state.shopping.filter((s) => !ids.includes(s.id));
+      await store.deleteShopping(ids);
+      updateShopBadge();
+      sheet.remove();
+      toast(chosen.length ? `${chosen.length} ${plural(chosen.length, 'věc uložena', 'věci uloženy', 'věcí uloženo')} do zásob` : 'Košík vyprázdněn');
+      onDone?.();
+    } catch (err) { toast('Uložení se nepovedlo: ' + err.message); e.target.disabled = false; }
+  };
+  drawSheet();
+}
+
+// Rychlá kontrola místa: projít věci jednu po druhé a ťuknout „ještě je“ / „ubylo“ / „už není“
+const checkedAt = (place) => { try { return Number(localStorage.getItem('bk_checked_' + place)) || 0; } catch { return 0; } };
+function checkLine(place, count) {
+  if (count < 2) return '';
+  const t = checkedAt(place);
+  const days = t ? Math.floor((Date.now() - t) / 864e5) : null;
+  const when = days == null ? 'Zatím nezkontrolováno' : days < 1 ? 'Zkontrolováno dnes'
+    : days < 7 ? `Zkontrolováno před ${days} ${plural(days, 'dnem', 'dny', 'dny')}` : `Zkontrolováno ${agoText(isoDay(new Date(t)))}`;
+  const due = days == null || days >= 30;
+  return `<div class="check-line ${due ? 'due' : ''}"><span>${when}</span>
+    <button class="link-btn" data-check>Projít a zkontrolovat</button></div>`;
+}
+
+function openCheckSheet(place, onDone) {
+  const order = PLACE[place]?.spots || [];
+  const pos = (sp) => (!sp ? 2000 : order.includes(sp) ? order.indexOf(sp) : 1000);
+  const items = (state.pantry || []).filter((it) => it.place === place && isPresent(it))
+    .sort((a, b) => pos(a.spot) - pos(b.spot) || (a.spot || '').localeCompare(b.spot || '', 'cs') || a.name.localeCompare(b.name, 'cs'));
+  if (!items.length) { toast('Tady nic není'); return; }
+  let i = 0, editingQty = false;
+  const stats = { ok: 0, less: 0, gone: 0 };
+  const sheet = document.createElement('div');
+  sheet.className = 'sheet-wrap';
+  document.body.appendChild(sheet);
+  const finish = () => {
+    try { localStorage.setItem('bk_checked_' + place, String(Date.now())); } catch { /* nic */ }
+    sheet.remove();
+    const parts = [stats.ok && `${stats.ok} sedí`, stats.less && `${stats.less} ubylo`, stats.gone && `${stats.gone} už není`].filter(Boolean);
+    toast(`Kontrola hotová (${PLACE[place]?.label || 'místo'})${parts.length ? `: ${parts.join(', ')}` : ''}`);
+    onDone?.();
+  };
+  const draw = () => {
+    const it = items[i];
+    sheet.innerHTML = `<div class="sheet check-sheet">
+      <div class="sheet-head"><b>Kontrola: ${esc(PLACE[place]?.label || '')}</b><button class="icon-btn" data-close aria-label="Ukončit kontrolu">${ICON.x}</button></div>
+      <div class="cook-progress" aria-hidden="true"><span style="width:${((i + 1) / items.length) * 100}%"></span></div>
+      <p class="hint">${i + 1} z ${items.length}${it.spot ? ` · ${esc(it.spot)}` : ''}</p>
+      <div class="check-item"><b>${esc(it.name)}</b>${pantryAmount(it) ? `<span>${esc(pantryAmount(it))}</span>` : ''} ${ageBadge(it)}</div>
+      ${editingQty ? `<form class="add-row form" id="ckQty"><input type="text" id="ckQtyIn" value="${esc(it.qty == null ? '' : [String(it.qty).replace('.', ','), it.unit].filter(Boolean).join(' '))}" placeholder="kolik zbývá, např. 1 ks" aria-label="Kolik zbývá"><button class="btn primary" type="submit">Uložit</button></form>`
+        : `<div class="check-btns">
+          <button class="btn primary" data-ck="ok">✓ Ještě je</button>
+          <button class="btn" data-ck="less">Ubylo…</button>
+          <button class="btn danger" data-ck="gone">Už není</button>
+        </div>`}
+      <div class="row"><button class="link-btn" data-ck="skip">Přeskočit</button></div>
+    </div>`;
+    const f = $('#ckQty', sheet);
+    if (f) {
+      $('#ckQtyIn', sheet).focus();
+      f.onsubmit = async (e) => {
+        e.preventDefault();
+        const v = $('#ckQtyIn', sheet).value.trim();
+        const pa = v ? parseIngredient(`${v} _`) : null;
+        try {
+          if (pa?.qty === 0 || v === '0') await consumePantry(it, null);
+          else { const patch = { qty: pa?.qty ?? null, unit: pa?.qty != null ? pa.unit || it.unit || '' : it.unit }; Object.assign(it, patch); await store.updatePantry(it.id, patch); if (runningLow(it)) await ensureShopping(it); }
+          stats.less++;
+          next();
+        } catch (err) { toast('Chyba: ' + err.message); }
+      };
+    }
+  };
+  const next = () => { editingQty = false; i++; if (i >= items.length) finish(); else draw(); };
+  sheet.onclick = async (e) => {
+    if (e.target === sheet || e.target.closest('[data-close]')) { if (i > 0) finish(); else sheet.remove(); return; }
+    const ck = e.target.closest('[data-ck]')?.dataset.ck;
+    if (!ck) return;
+    const it = items[i];
+    try {
+      if (ck === 'ok') { stats.ok++; next(); }
+      if (ck === 'skip') next();
+      if (ck === 'less') { editingQty = true; draw(); }
+      if (ck === 'gone') { await consumePantry(it, null); stats.gone++; next(); }
+    } catch (err) { toast('Chyba: ' + err.message); }
+  };
+  draw();
+}
+
+// Místa a šuplíky: přidat, přejmenovat, pořadí, ikona, druh, smazat (věci se přesunou jinam)
+function openPlacesSheet(onDone) {
+  if (state.placesError) { toast(state.placesError); return; }
+  const sheet = document.createElement('div');
+  sheet.className = 'sheet-wrap';
+  document.body.appendChild(sheet);
+  let editing = null; // {row, spots: [{orig, name}], isNew}
+  const itemsIn = (id) => (state.pantry || []).filter((it) => it.place === id);
+  const close = () => { sheet.remove(); onDone?.(); };
+  const saveOrder = async () => {
+    state.places.forEach((p, i) => { p.sort = i; });
+    setPlaces(state.places);
+    await store.savePlaces(state.places);
+  };
+  // Rozepsané hodnoty z formuláře, aby je překreslení (ikona, druh, šuplíky) nesmazalo
+  const sync = () => {
+    if (!editing || !$('#plName', sheet)) return;
+    editing.row.name = $('#plName', sheet).value;
+    $$('[data-spot]', sheet).forEach((inp) => { editing.spots[+inp.dataset.spot].name = inp.value; });
+  };
+
+  const drawList = () => {
+    sheet.innerHTML = `<div class="sheet">
+      <div class="sheet-head"><b>Místa a šuplíky</b><button class="icon-btn" data-close aria-label="Zavřít">${ICON.x}</button></div>
+      <p class="hint">Pořadí je stejné jako v záložkách zásob. Ťuknutím na místo změníte název, ikonu nebo šuplíky.</p>
+      <ul class="dept-order places-order">${state.places.map((p, n) => {
+        const cnt = itemsIn(p.id).filter(isPresent).length, sp = (p.spots || []).length;
+        return `<li>
+          <button class="place-name" data-edit="${esc(p.id)}"><b>${esc(p.emoji || '🧺')} ${esc(p.name)}</b>
+            <small>${cnt} ${plural(cnt, 'věc', 'věci', 'věcí')}${sp ? ` · ${sp} ${plural(sp, 'šuplík', 'šuplíky', 'šuplíků')}` : ''}</small></button>
+          <button class="btn small" data-up="${n}" ${n === 0 ? 'disabled' : ''} aria-label="Posunout nahoru">↑</button>
+          <button class="btn small" data-down="${n}" ${n === state.places.length - 1 ? 'disabled' : ''} aria-label="Posunout dolů">↓</button></li>`;
+      }).join('')}</ul>
+      <div class="row"><button class="btn" data-new>+ Přidat místo</button></div>
+    </div>`;
+  };
+
+  const drawEdit = () => {
+    const { row, spots, isNew } = editing;
+    const others = state.places.filter((p) => p.id !== row.id);
+    const n = isNew ? 0 : itemsIn(row.id).length;
+    sheet.innerHTML = `<form class="sheet form" id="plForm">
+      <div class="sheet-head"><b>${isNew ? 'Nové místo' : 'Upravit místo'}</b><button type="button" class="icon-btn" data-back aria-label="Zpět na místa">${ICON.x}</button></div>
+      <label for="plName">Název</label>
+      <input type="text" id="plName" value="${esc(row.name)}" placeholder="např. Mrazák ve sklepě" autocomplete="off">
+      <label>Ikona</label>
+      <div class="seg emoji-pick">${PLACE_EMOJIS.map((e) => `<button type="button" class="chip ${row.emoji === e ? 'on' : ''}" data-emoji="${e}">${e}</button>`).join('')}</div>
+      <label>Jak se v něm jídlo uchovává</label>
+      <div class="seg">${PLACE_KINDS.map(([k, l]) => `<button type="button" class="chip ${row.kind === k ? 'on' : ''}" data-kind="${k}">${l}</button>`).join('')}</div>
+      <p class="hint">Podle toho aplikace odhaduje, do kdy věci spotřebovat.</p>
+      <label>Šuplíky a poličky</label>
+      ${spots.length ? `<ul class="spot-list">${spots.map((s, i) => `<li>
+        <input type="text" data-spot="${i}" value="${esc(s.name)}" aria-label="Název šuplíku" autocomplete="off">
+        <button type="button" class="btn small" data-sup="${i}" ${i === 0 ? 'disabled' : ''} aria-label="Posunout nahoru">↑</button>
+        <button type="button" class="btn small" data-sdel="${i}" aria-label="Smazat šuplík">${ICON.x}</button></li>`).join('')}</ul>` : ''}
+      <div class="add-row"><input type="text" id="plSpotNew" placeholder="např. Šuplík 1, Horní polička" autocomplete="off"><button type="button" class="btn" id="plSpotAdd">Přidat</button></div>
+      <p class="hint">Přejmenování se projeví u všech věcí v šuplíku. Věci ze smazaného šuplíku zůstanou v místě bez šuplíku.</p>
+      ${n && others.length ? `<label for="plMove">Když místo smažete, věci (${n}) se přesunou do</label>
+        <select class="field" id="plMove">${others.map((p) => `<option value="${esc(p.id)}">${esc(p.emoji || '🧺')} ${esc(p.name)}</option>`).join('')}</select>` : ''}
+      <div class="row">
+        ${!isNew && others.length ? '<button type="button" class="btn danger" id="plDel">Smazat místo</button>' : ''}
+        <button type="submit" class="btn primary">${isNew ? 'Přidat místo' : 'Uložit'}</button>
+      </div>
+    </form>`;
+    const ni = $('#plSpotNew', sheet);
+    ni.onkeydown = (e) => { if (e.key === 'Enter') { e.preventDefault(); $('#plSpotAdd', sheet).click(); } };
+    $('#plForm', sheet).onsubmit = (e) => { e.preventDefault(); save(); };
+  };
+
+  const save = async () => {
+    sync();
+    const { row, spots, isNew } = editing;
+    row.name = row.name.trim();
+    if (!row.name) { toast('Napište název místa'); return; }
+    const names = [];
+    for (const s of spots) { s.name = s.name.trim(); if (s.name && !names.includes(s.name)) names.push(s.name); }
+    try {
+      // Přejmenované a smazané šuplíky u věcí v tomto místě
+      const kept = new Map(spots.filter((s) => s.orig).map((s) => [s.orig, s.name || null]));
+      for (const it of itemsIn(row.id)) {
+        if (!it.spot || !(editing.origSpots || []).includes(it.spot)) continue;
+        const to = kept.has(it.spot) ? kept.get(it.spot) : null;
+        if (to === it.spot) continue;
+        it.spot = to;
+        await store.updatePantry(it.id, { spot: to });
+      }
+      row.spots = names;
+      if (isNew) state.places.push(row);
+      else Object.assign(state.places.find((p) => p.id === row.id), row);
+      setPlaces(state.places);
+      await store.savePlaces([state.places.find((p) => p.id === row.id)]);
+      toast(isNew ? `Přidáno místo ${row.name}` : 'Uloženo');
+      editing = null;
+      drawList();
+    } catch (err) { toast('Uložení se nepovedlo: ' + err.message); }
+  };
+
+  const remove = async () => {
+    const { row } = editing;
+    const items = itemsIn(row.id);
+    const to = $('#plMove', sheet)?.value;
+    const target = state.places.find((p) => p.id === to);
+    if (!confirm(`Smazat místo „${row.name}“?${items.length && target ? ` Věci (${items.length}) se přesunou do: ${target.name}.` : ''}`)) return;
+    try {
+      for (const it of items) {
+        Object.assign(it, { place: to, spot: null });
+        await store.updatePantry(it.id, { place: to, spot: null });
+      }
+      await store.deletePlace(row.id);
+      state.places = state.places.filter((p) => p.id !== row.id);
+      await saveOrder();
+      toast(`Místo ${row.name} smazáno`);
+      editing = null;
+      drawList();
+    } catch (err) { toast('Smazání se nepovedlo: ' + err.message); }
+  };
+
+  sheet.onclick = async (e) => {
+    if (e.target === sheet || e.target.closest('[data-close]')) { close(); return; }
+    const b = e.target.closest('button');
+    if (!b) return;
+    if (b.hasAttribute('data-back')) { editing = null; drawList(); return; }
+    if (b.dataset.edit) {
+      const p = state.places.find((x) => x.id === b.dataset.edit);
+      editing = { row: { ...p }, spots: (p.spots || []).map((n) => ({ orig: n, name: n })), origSpots: [...(p.spots || [])], isNew: false };
+      // Šuplíky, které jsou jen u věcí (zapsané dřív), patří do seznamu taky
+      for (const sp of new Set(itemsIn(p.id).map((it) => it.spot).filter(Boolean))) {
+        if (!editing.origSpots.includes(sp)) { editing.spots.push({ orig: sp, name: sp }); editing.origSpots.push(sp); }
+      }
+      drawEdit();
+      return;
+    }
+    if (b.hasAttribute('data-new')) {
+      editing = { row: { id: uuid(), name: '', emoji: '📦', kind: 'mrazak', sort: state.places.length, spots: [] }, spots: [], origSpots: [], isNew: true };
+      drawEdit();
+      $('#plName', sheet).focus();
+      return;
+    }
+    if (b.dataset.up != null || b.dataset.down != null) {
+      const a = +(b.dataset.up ?? b.dataset.down), c = b.dataset.up != null ? a - 1 : a + 1;
+      [state.places[a], state.places[c]] = [state.places[c], state.places[a]];
+      drawList();
+      try { await saveOrder(); } catch (err) { toast('Chyba: ' + err.message); }
+      return;
+    }
+    if (!editing) return;
+    sync();
+    if (b.dataset.emoji) editing.row.emoji = b.dataset.emoji;
+    else if (b.dataset.kind) editing.row.kind = b.dataset.kind;
+    else if (b.dataset.sup != null) { const i = +b.dataset.sup; [editing.spots[i - 1], editing.spots[i]] = [editing.spots[i], editing.spots[i - 1]]; }
+    else if (b.dataset.sdel != null) editing.spots.splice(+b.dataset.sdel, 1);
+    else if (b.id === 'plSpotAdd') {
+      const v = $('#plSpotNew', sheet).value.trim();
+      if (v && !editing.spots.some((s) => s.name.trim() === v)) editing.spots.push({ orig: null, name: v });
+    } else if (b.id === 'plDel') { remove(); return; }
+    else return;
+    drawEdit();
+    if (b.id === 'plSpotAdd') $('#plSpotNew', sheet).focus();
+  };
+  drawList();
+}
+
+// Úprava (nebo nová) položky zásob: šuplík, množství, data, „mít vždy doma“
+function openPantrySheet(it, onDone, preset = {}) {
+  const isNew = !it;
+  const cur = it || newPantryItem(preset);
+  let place = cur.place, bbTouched = !isNew;
+  const sheet = document.createElement('div');
+  sheet.className = 'sheet-wrap';
+  const spots = () => [...new Set([...(PLACE[place]?.spots || []),
+    ...(state.pantry || []).filter((p) => p.place === place && p.spot).map((p) => p.spot)])];
+  sheet.innerHTML = `<form class="sheet form" id="pForm">
+    <div class="sheet-head"><b>${isNew ? 'Přidat do zásob' : 'Upravit zásobu'}</b><button type="button" class="icon-btn" data-close aria-label="Zavřít">${ICON.x}</button></div>
+    <label for="pfName">Co to je</label>
+    <input type="text" id="pfName" value="${esc(cur.name)}" required>
+    <label for="pfAmt">Množství</label>
+    <input type="text" id="pfAmt" value="${esc(cur.qty == null ? '' : [String(cur.qty).replace('.', ','), cur.unit].filter(Boolean).join(' '))}" placeholder="např. 3 porce, 500 g, 2 ks">
+    <label>Kde</label>
+    <div class="seg" id="pfPlace">${PLACES.map(([k, emoji, label]) => `<button type="button" class="chip ${k === place ? 'on' : ''}" data-place="${k}">${emoji} ${esc(label)}</button>`).join('')}</div>
+    <label for="pfSpot">Šuplík nebo polička</label>
+    <input type="text" id="pfSpot" list="pfSpots" value="${esc(cur.spot || '')}" placeholder="např. Šuplík 1" autocomplete="off">
+    <datalist id="pfSpots"></datalist>
+    <div class="grid2">
+      <div><label for="pfStored">Uloženo</label><input class="field" type="date" id="pfStored" value="${esc(cur.stored_on || '')}"></div>
+      <div><label for="pfBb">Spotřebovat do</label><input class="field" type="date" id="pfBb" value="${esc(cur.best_before || '')}"></div>
+    </div>
+    <p class="hint" id="pfBbHint"></p>
+    <label for="pfMin">Mít vždy doma aspoň</label>
+    <input type="number" id="pfMin" min="0" step="any" inputmode="decimal" value="${cur.min_qty ?? ''}" placeholder="nevyplněno = nehlídat">
+    <p class="hint">Když množství klesne pod tuto hranici, přidá se věc do nákupu.</p>
+    <label for="pfNote">Poznámka</label>
+    <input type="text" id="pfNote" value="${esc(cur.note || '')}" placeholder="např. od maminky, na neděli">
+    <div class="row">
+      ${isNew ? '' : '<button type="button" class="btn danger" id="pfDel">Vyndat vše</button>'}
+      <button type="submit" class="btn primary">${isNew ? 'Přidat' : 'Uložit'}</button>
+    </div>
+  </form>`;
+  document.body.appendChild(sheet);
+  const close = () => sheet.remove();
+  const suggest = () => {
+    const s = suggestBestBefore(`${$('#pfName').value} ${$('#pfAmt').value}`, place, $('#pfStored').value || isoDay(new Date()));
+    if (!bbTouched) $('#pfBb').value = s || '';
+    $('#pfBbHint').textContent = s
+      ? `Obvykle vydrží do ${shortDate(parseDay(s))} ${parseDay(s).getFullYear()} (odhad podle druhu a místa).`
+      : 'U věcí ve spíži datum vyplňte podle obalu, nebo nechte prázdné.';
+  };
+  const drawSpots = () => { $('#pfSpots').innerHTML = spots().map((s) => `<option value="${esc(s)}">`).join(''); };
+  drawSpots();
+  suggest();
+  sheet.onclick = (e) => { if (e.target === sheet || e.target.closest('[data-close]')) close(); };
+  $('#pfPlace').onclick = (e) => {
+    const k = e.target.closest('[data-place]')?.dataset.place;
+    if (!k) return;
+    place = k;
+    $$('#pfPlace .chip').forEach((c) => c.classList.toggle('on', c.dataset.place === k));
+    drawSpots();
+    suggest();
+  };
+  $('#pfName').onchange = $('#pfAmt').onchange = $('#pfStored').onchange = suggest;
+  $('#pfBb').oninput = () => { bbTouched = true; };
+  const del = $('#pfDel');
+  if (del) del.onclick = () => { close(); takeFromPantry(it, true, onDone); };
+  $('#pForm').onsubmit = async (e) => {
+    e.preventDefault();
+    const amt = $('#pfAmt').value.trim();
+    const pa = amt ? parseIngredient(`${amt} _`) : null;
+    const min = $('#pfMin').value.trim();
+    const patch = {
+      name: $('#pfName').value.trim() || cur.name, qty: pa?.qty ?? null, unit: pa?.qty != null ? pa.unit || '' : '',
+      place, spot: $('#pfSpot').value.trim() || null, stored_on: $('#pfStored').value || isoDay(new Date()),
+      best_before: $('#pfBb').value || null, min_qty: min === '' ? null : Number(min.replace(',', '.')), note: $('#pfNote').value.trim() || null,
+    };
+    try {
+      if (isNew) {
+        const item = newPantryItem(patch);
+        await loadPantry();
+        await store.addPantry([item]);
+        state.pantry.push(item);
+      } else {
+        Object.assign(it, patch);
+        await store.updatePantry(it.id, patch);
+      }
+      try { if (patch.spot) localStorage.setItem('bk_spot_' + place, patch.spot); } catch { /* nic */ }
+      rememberSpot(place, patch.spot);
+      rememberPlace(patch.name, place, patch.spot);
+      close();
+      if (runningLow(patch) && await ensureShopping(patch)) toast(`${patch.name}: dochází, přidáno do nákupu`);
+      else toast('Uloženo');
+      onDone?.();
+    } catch (err) { toast('Uložení se nepovedlo: ' + err.message); }
+  };
+}
+
+// Spotřebovat ze zásob (bez oznámení): amount = kolik ubrat, null = všechno. Hlídaná věc zůstane s nulou a přidá se do nákupu.
+async function consumePantry(it, amount) {
+  const left = amount == null || it.qty == null ? 0 : Math.max(0, Math.round((it.qty - amount) * 1000) / 1000);
+  if (!left && it.min_qty == null) {
+    state.pantry = state.pantry.filter((p) => p.id !== it.id);
+    await store.deletePantry([it.id]);
+  } else {
+    it.qty = left;
+    await store.updatePantry(it.id, { qty: left });
+  }
+  return runningLow(it) ? ensureShopping(it) : false;
+}
+
+// Po dovaření: co se spotřebovalo ze zásob a co zbylo (uvařené porce do mrazáku nebo lednice)
+async function leftoverSheet(r) {
+  await loadPantry().catch(() => {});
+  const spots = placesOfKind('mrazak', 'lednice').length ? placesOfKind('mrazak', 'lednice') : PLACES;
+  let n = 0, place = spots[0][0];
+  // Suroviny z receptu, které jsou v zásobách (bez uvařených zbytků tohoto jídla)
+  const used = pantryFor(r).filter((it) => !it.recipe_id)
+    // Z mrazáku a lednice se bere obvykle celé (předem vyndané); ze spíže a sklepa jen část, proto nezaškrtnuté
+    .map((it) => ({ it, on: ['mrazak', 'lednice'].includes(PLACE[it.place]?.kind), rest: '',
+      k: it.qty > 1 && COUNTABLE.test(it.unit || '') ? it.qty : null }));
+  const sheet = document.createElement('div');
+  sheet.className = 'sheet-wrap';
+  document.body.appendChild(sheet);
+  const leave = () => { sheet.remove(); location.hash = '#/r/' + encodeURIComponent(r.id); };
+  const draw = () => {
+    sheet.innerHTML = `<div class="sheet">
+      <div class="sheet-head"><b>Dobrou chuť!</b><button class="icon-btn" data-close aria-label="Zavřít">${ICON.x}</button></div>
+      ${used.length ? `<label>Spotřebovali jste ze zásob?</label>
+        <p class="hint">Zaškrtněte, co jste použili. U kusů nastavte, kolik ubylo, jinak napište, kolik zbylo (prázdné = nic).</p>
+        <ul class="to-pantry used">${used.map((u, i) => `<li>
+          <label class="check"><input type="checkbox" data-on="${i}" ${u.on ? 'checked' : ''}> <span>${esc(pantryLine(u.it))}</span></label>
+          ${u.on && u.k == null && u.it.qty != null && !COUNTABLE.test(u.it.unit || '') ? `<input type="text" class="rest" data-rest="${i}" value="${esc(u.rest)}" placeholder="zbylo? např. 1 kg" aria-label="Kolik zbylo">` : ''}
+          ${u.k != null && u.on ? `<div class="servings"><button type="button" data-k="${i}" data-d="-1">−</button><span>${formatQty(u.k, u.it.unit)} z ${formatQty(u.it.qty, u.it.unit)}</span><button type="button" data-k="${i}" data-d="1">+</button></div>` : ''}
+        </li>`).join('')}</ul>` : ''}
+      <label>Zbylo něco?</label>
+      <div class="grid2">
+        <div><div class="servings"><button type="button" data-n="-1">−</button><span>${n ? `${n} ${plural(n, 'porce', 'porce', 'porcí')}` : 'nic'}</span><button type="button" data-n="1">+</button></div></div>
+        <div>${n ? `<div class="seg">${spots.map(([k, emoji, label]) =>
+          `<button type="button" class="chip ${k === place ? 'on' : ''}" data-place="${k}">${emoji} ${esc(label)}</button>`).join('')}</div>` : ''}</div>
+      </div>
+      <div class="row"><button class="btn primary block" id="loSave">Hotovo</button></div>
+    </div>`;
+  };
+  sheet.oninput = (e) => { if (e.target.dataset.rest != null) used[+e.target.dataset.rest].rest = e.target.value; };
+  sheet.onchange = (e) => {
+    const i = e.target.dataset.on;
+    if (i != null) { used[+i].on = e.target.checked; draw(); }
+  };
+  sheet.onclick = async (e) => {
+    if (e.target === sheet || e.target.closest('[data-close]')) { leave(); return; }
+    const b = e.target.closest('button');
+    if (!b) return;
+    if (b.dataset.n) { n = Math.max(0, n + Number(b.dataset.n)); draw(); return; }
+    if (b.dataset.place) { place = b.dataset.place; draw(); return; }
+    if (b.dataset.k) {
+      const u = used[+b.dataset.k];
+      u.k = Math.min(u.it.qty, Math.max(1, u.k + Number(b.dataset.d)));
+      draw();
+      return;
+    }
+    if (b.id !== 'loSave') return;
+    b.disabled = true;
+    try {
+      const msg = [];
+      let toShop = 0;
+      for (const u of used.filter((x) => x.on)) {
+        // Napsané „kolik zbylo“ = nové množství, jinak ubrat (kusy) nebo spotřebovat celé
+        const pa = u.rest.trim() ? parseIngredient(`${u.rest.trim()} _`) : null;
+        if (pa?.qty > 0) {
+          const patch = { qty: pa.qty, unit: pa.unit || u.it.unit || '' };
+          Object.assign(u.it, patch);
+          await store.updatePantry(u.it.id, patch);
+          if (runningLow(u.it) && await ensureShopping(u.it)) toShop++;
+        } else if (await consumePantry(u.it, u.k)) toShop++;
+      }
+      const usedN = used.filter((x) => x.on).length;
+      if (usedN) msg.push(`ze zásob ubráno ${usedN} ${plural(usedN, 'věc', 'věci', 'věcí')}`);
+      if (toShop) msg.push(`${toShop} do nákupu`);
+      if (n) {
+        await addToPantry([{ name: r.title, qty: n, unit: 'porce', place, recipe_id: r.id }]);
+        msg.push(`${n} ${plural(n, 'porce', 'porce', 'porcí')} do zásob (${PLACE[place]?.label.toLowerCase() || ''})`);
+      }
+      toast(msg.length ? `Dobrou chuť! ${msg.join(', ')}` : 'Dobrou chuť!');
+      leave();
+    } catch (err) { toast('Uložení se nepovedlo: ' + err.message); b.disabled = false; }
+  };
+  draw();
+}
+
+// Co ze zásob se hodí k receptu: suroviny podle slov (bez obecných jako „maso“) a uvařené zbytky právě tohoto receptu
+const PANTRY_GENERIC = new Set(['maso', 'masa', 'masem', 'mase', 'porce', 'porci', 'kus', 'kusy', 'cerstve', 'cerstvy', 'cerstva',
+  'mrazene', 'mrazeny', 'mrazena', 'domaci', 'bez', 'nebo', 'na', 'se', 'ze', 'do']);
+function pantryFor(r) {
+  const items = (state.pantry || []).filter(isPresent);
+  if (!r || !items.length) return [];
+  const ings = r.ingredients.filter((i) => !i.section && i.name).map((i) => words(i.name));
+  return items.filter((it) => {
+    if (it.recipe_id) return it.recipe_id === r.id;
+    const iw = words(it.name).filter((w) => w.length >= 3 && !PANTRY_GENERIC.has(w));
+    return iw.length && ings.some((ws) => iw.some((w) => ws.some((x) => wordMatches(w, x) || wordMatches(x, w))));
+  }).sort((a, b) => (a.place === 'mrazak' ? 0 : 1) - (b.place === 'mrazak' ? 0 : 1));
+}
+const pantryLine = (it, icon = true) => `${icon ? `${PLACE[it.place]?.emoji || '🧺'} ` : ''}${it.name}${it.qty != null ? ` ${pantryAmount(it)}` : ''}${it.spot ? ` (${it.spot})` : ''}`;
+// Text k jídlu v plánu: co je doma a že zmražené je potřeba vyndat předem
+function pantryHint(items) {
+  if (!items.length) return '';
+  const cooked = items.filter((it) => it.recipe_id), raw = items.filter((it) => !it.recipe_id);
+  const frozen = items.some((it) => it.place === 'mrazak');
+  return `<div class="from-pantry">
+    ${cooked.length ? `<div>Uvařené už máte: ${esc(cooked.map((it) => pantryLine(it)).join(' · '))}</div>` : ''}
+    ${raw.length ? `<div>Máte doma: ${esc(raw.map((it) => pantryLine(it)).join(' · '))}</div>` : ''}
+    ${frozen ? '<span>Zmražené vyndejte z mrazáku včas, ať se rozmrazí.</span>' : ''}</div>`;
+}
+
+// Kdy se recept vařil naposledy v tomto zařízení (režim vaření); jinak se pozná z jídelníčku
+function markCooked(id) {
+  try {
+    const log = JSON.parse(localStorage.getItem('bk_cooked') || '{}');
+    log[id] = isoDay(new Date());
+    localStorage.setItem('bk_cooked', JSON.stringify(log));
+  } catch { /* bez úložiště */ }
 }
 
 /* ================= Více: import, export, účet ================= */
@@ -2289,6 +3487,20 @@ async function renderMore() {
 
 /* ================= Start ================= */
 
+// Starší index.html z mezipaměti (lišta Recepty…Více): doplnit tlačítko Více nahoru a záložku Zásoby dole
+if (!$('#moreBtn')) {
+  $('#modeBadge').insertAdjacentHTML('afterend', `<a class="icon-btn more-btn" id="moreBtn" href="#/more" aria-label="Více" hidden>
+    <svg viewBox="0 0 24 24"><circle cx="12" cy="5" r="1.5"/><circle cx="12" cy="12" r="1.5"/><circle cx="12" cy="19" r="1.5"/></svg></a>`);
+}
+if (!$('#tabbar a[data-tab=zasoby]')) {
+  const home = $('#tabbar a[href="#/"]'), more = $('#tabbar a[href="#/more"]');
+  if (home) { home.dataset.tab = 'home'; $('span', home).textContent = 'Domů'; }
+  if (more) {
+    more.href = '#/zasoby';
+    more.dataset.tab = 'zasoby';
+    more.innerHTML = '<svg viewBox="0 0 24 24"><rect x="5" y="3" width="14" height="18" rx="2"/><path d="M5 10h14M8 6.5v1M8 13v3"/></svg><span>Zásoby</span><b class="count cart" id="cartCount" hidden></b>';
+  }
+}
 $('#appleTitle').content = EDICE.kratky || APP_NAME;
 $('#backBtn').onclick = () => (history.length > 1 ? history.back() : (location.hash = '#/'));
 window.addEventListener('hashchange', route);
