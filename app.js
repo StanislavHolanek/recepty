@@ -4,8 +4,8 @@
 // Starý config.js Martinčiny kuchařky (RECEPTY_CONFIG) z mezipaměti prohlížeče musí fungovat dál
 const LEGACY = window.RECEPTY_CONFIG?.supabaseUrl ? {
   id: 'martinka', nazev: 'Martinčina kuchařka', kratky: 'Martinka', prihlaseni: 'Přihlaste se, recepty uvidíte jen vy dva.',
-  supabase: { url: window.RECEPTY_CONFIG.supabaseUrl, key: window.RECEPTY_CONFIG.supabaseKey }, prevod: 'claude', jazykyReceptu: ['vi'],
-  sdileni: { cs: { brand: 'Martinčina kuchařka', footer: '— z Martinčiny kuchařky 🌸' }, vi: { brand: 'Sổ nấu ăn của Martinka', footer: '— từ Sổ nấu ăn của Martinka 🌸' } },
+  supabase: { url: window.RECEPTY_CONFIG.supabaseUrl, key: window.RECEPTY_CONFIG.supabaseKey }, prevod: 'claude', jazykyReceptu: [],
+  sdileni: { cs: { brand: 'Martinčina kuchařka', footer: '— z Martinčiny kuchařky 🌸' } },
 } : null;
 const EDICE = window.EDICE || LEGACY || { id: 'verejna', nazev: 'Kuchařka', prevod: 'test', jazykyReceptu: [], sdileni: {} };
 const APP_NAME = EDICE.nazev;

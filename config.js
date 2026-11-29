@@ -11,11 +11,10 @@ window.EDICE = {
   },
   // Převod papírků: 'claude' = Martinka jen nafotí, recept přepíše Claude přes /cms-recepty (dočasně, než bude AI v aplikaci)
   prevod: 'claude',
-  // Jazyky, do kterých se recepty překládají (při sdílení). Aplikace sama zůstává česky.
-  jazykyReceptu: ['vi'],
+  // Recepty se nepřekládají (Stanislav 29. 11. 2026 – vietnamština zrušena).
+  jazykyReceptu: [],
   sdileni: {
     cs: { brand: 'Martinčina kuchařka', footer: '— z Martinčiny kuchařky 🌸' },
-    vi: { brand: 'Sổ nấu ăn của Martinka', footer: '— từ Sổ nấu ăn của Martinka 🌸' },
   },
 };
 
