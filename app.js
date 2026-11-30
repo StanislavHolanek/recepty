@@ -197,7 +197,7 @@ function normalizeRecipe(r) {
     source: r.source || r.origin || '',
     photos: r.photos || [],
     favorite: !!r.favorite,
-    // Překlady receptu, např. {vi: {title, ingredients, steps, notes, stale}}
+    // Překlady receptu, např. {sk: {title, ingredients, steps, notes, stale}}
     translations: r.translations && typeof r.translations === 'object' ? r.translations : {},
     // 'ceka' = jen nafocený papírek, přepis zatím neproběhl (např. bez signálu nebo čeká na Clauda)
     status: r.status === 'ceka' ? 'ceka' : 'hotovo',
@@ -1126,11 +1126,6 @@ async function renderDetail(id) {
 const LANGS = {
   cs: { label: '🇨🇿 Česky', name: 'česká', ing: 'Ingredience', steps: 'Postup',
     photo: '(recept je na fotce)', portions: ['porce', 'porce', 'porcí'], h: 'h', min: 'min', cats: {} },
-  vi: { label: '🇻🇳 Vietnamsky', name: 'vietnamská', ing: 'Nguyên liệu', steps: 'Cách làm',
-    photo: '(công thức nằm trong ảnh)', portions: ['phần', 'phần', 'phần'], h: 'giờ', min: 'phút',
-    cats: { 'Snídaně': 'Bữa sáng', 'Polévky': 'Súp & canh', 'Obědy': 'Bữa trưa', 'Večeře': 'Bữa tối', 'Přílohy': 'Món ăn kèm',
-      'Omáčky': 'Nước sốt', 'Saláty': 'Salad', 'Zákusky': 'Món tráng miệng', 'Pečivo': 'Bánh mì & bánh nướng', 'Nápoje': 'Đồ uống',
-      'Zavařování': 'Mứt & đồ muối', 'Ostatní': 'Khác' } },
 };
 const RECIPE_LANGS = (EDICE.jazykyReceptu || []).filter((l) => LANGS[l]);
 const hasLang = (r, l) => l === 'cs' || !!r.translations?.[l]?.title;
